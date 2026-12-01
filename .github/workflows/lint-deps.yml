@@ -1,0 +1,174 @@
+# SPDX-FileCopyrightText: 2026 [ernolf] Raphael Gradenwitz <raphael.gradenwitz@googlemail.com>
+# SPDX-License-Identifier: MIT
+#
+# Dependency gate: a published vulnerability in a dependency the app ships.
+# https://github.com/ernolf/ncmake
+#
+# The job runs make deps-audit of ncmake, the same target a maintainer runs
+# locally: composer audit and the audit of the npm lock file, on the runtime
+# packages only, in the containers of ncmake. Which packages count as shipped
+# and how a finding is told apart live in ncmake only. The checkout is not
+# built, so every production package of the npm lock file counts as shipped;
+# make deps-audit after make build sets aside the ones the bundle leaves out.
+# The ncmake bootstrap is fetched into the runner's temp directory, so the
+# repository needs none of its own. Only the step that fetches the ncmake
+# modules sees a token.
+#
+# A vulnerable-dependency or vulnerable-dependency-pinned finding fails the job
+# when its severity reaches the threshold: the repository variable
+# LINT_DEPS_SEVERITY (critical, high, medium, low or info), high without it
+# (gh variable set LINT_DEPS_SEVERITY -b medium). An advisory without a severity
+# fails at every threshold, since nothing shows that it lies below. Keeping the
+# threshold out of the file keeps the file byte-identical in every repository,
+# so the workflow updater goes on managing it.
+#
+# The job also runs every day: an advisory published tomorrow concerns the
+# release of today. That run audits the default branch and every stable* branch
+# that carries .github/workflows/.ncmake-workflows.json, each as a job of its
+# own named after the branch. The job summary and the log of a public
+# repository are public, so they name the package, the version, the lock file,
+# the severity, the fixed version and the advisory ids, never the advisory
+# text; make deps-audit shows that. A repository without appinfo/info.xml
+# passes, so the workflow can be installed anywhere without becoming a permanent
+# red cross.
+
+name: Lint deps
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-deps-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  NCMAKE_BOOTSTRAP: https://raw.githubusercontent.com/ernolf/ncmake/main/bootstrap/GNUmakefile
+
+jobs:
+  branches:
+    # A schedule runs on the default branch only, while a maintenance line ships
+    # releases just as well; the daily run therefore lists the stable* lines
+    # whose workflows ncmake manages, the ones workflow-updater.yml refreshes.
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    outputs:
+      refs: ${{ steps.list.outputs.refs }}
+    steps:
+      - name: List the stable branches
+        id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # The empty entry stands for the default branch the schedule runs on.
+          lines=""
+          for b in $(gh api --paginate "repos/$REPO/branches" --jq '.[].name | select(startswith("stable"))'); do
+            if gh api "repos/$REPO/contents/.github/workflows/.ncmake-workflows.json?ref=$b" --silent 2>/dev/null; then
+              lines=$(printf '%s\n%s' "$lines" "$b")
+            fi
+          done
+          refs=$(printf '%s\n' "$lines" | jq -Rsc '[""] + (split("\n") | map(select(length > 0)))')
+          echo "Branches to audit, the empty one being the default branch: $refs"
+          echo "refs=$refs" >> "$GITHUB_OUTPUT"
+
+  lint-deps:
+    needs: branches
+    # On push and pull request the branches job is skipped and the matrix holds
+    # the event's own ref only, so the check keeps the name lint-deps.
+    if: ${{ !cancelled() && needs.branches.result != 'failure' }}
+    name: ${{ matrix.ref == '' && 'lint-deps' || format('lint-deps ({0})', matrix.ref) }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ${{ fromJSON(needs.branches.outputs.refs || '[""]') }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+
+      - name: Check for a Nextcloud app
+        id: app
+        run: |
+          if [ -f appinfo/info.xml ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No appinfo/info.xml in this repository; nothing to audit." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Fetch ncmake
+        if: steps.app.outputs.found == 'true'
+        env:
+          # make dev-init lists the ncmake modules through the GitHub API, which
+          # answers an anonymous call from a shared hosted runner with 403 every
+          # so often.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ncmake-bootstrap.mk" "$NCMAKE_BOOTSTRAP"
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory dev-init
+
+      - name: Run make deps-audit
+        if: steps.app.outputs.found == 'true'
+        env:
+          LINT_DEPS_SEVERITY: ${{ vars.LINT_DEPS_SEVERITY }}
+        run: |
+          min="${LINT_DEPS_SEVERITY:-high}"
+          case "$min" in
+            critical|high|medium|low|info) ;;
+            *)
+              echo "::error::The repository variable LINT_DEPS_SEVERITY is '$min'; it takes critical, high, medium, low or info."
+              exit 1
+              ;;
+          esac
+          out="$RUNNER_TEMP/deps-audit.txt"
+          json="$RUNNER_TEMP/deps-audit.json"
+          rc=0
+          # The report quotes the advisories, so it stays out of the public log
+          # unless the run itself fails, which leaves no report behind.
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory deps-audit JSON="$json" > "$out" 2>&1 || rc=$?
+          if test "$rc" != 0 || ! test -s "$json"; then
+            cat "$out"
+            echo "::error::make deps-audit could not be carried out."
+            exit 1
+          fi
+          # Ranks the severities; one the table does not know ranks above all,
+          # so an advisory without a severity reaches every threshold.
+          rank='def rank: {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}[.] // 5;'
+          select="$rank"' [.findings[] | select(.id == "vulnerable-dependency" or .id == "vulnerable-dependency-pinned") | select((.severity | rank) >= ($min | rank))]'
+          count="$(jq --arg min "$min" "$select | length" "$json")"
+          below="$(jq --arg min "$min" "$rank"' [.findings[] | select(.id == "vulnerable-dependency" or .id == "vulnerable-dependency-pinned") | select((.severity | rank) < ($min | rank))] | length' "$json")"
+          report="$RUNNER_TEMP/lint-deps.md"
+          {
+            echo '## lint-deps'
+            echo
+            if test "$count" = 0; then
+              echo "No vulnerable shipped dependency at severity $min or above."
+            else
+              echo "Vulnerable shipped dependencies at severity $min or above: $count"
+              echo
+              echo '| Package | Version | Lock file | Severity | Fixed in | Advisories |'
+              echo '| --- | --- | --- | --- | --- | --- |'
+              jq -r --arg min "$min" "$select"' | .[] | "| \(.package) | \(.version) | \(.lock) | \(.severity) | \(.fixed // "no fixed release") | \([.advisories[]?.id] | join(", ")) |"' "$json"
+              echo
+              echo 'make deps-audit shows the advisories and the command that updates each package.'
+            fi
+            if test "$below" != 0; then
+              echo
+              echo "Below severity $min, which this gate lets pass: $below"
+            fi
+          } > "$report"
+          cat "$report"
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          if test "$count" != 0; then
+            echo "::error::Shipped dependencies with a published vulnerability at severity $min or above: $count"
+            exit 1
+          fi
