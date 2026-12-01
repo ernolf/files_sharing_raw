@@ -28,6 +28,7 @@ class Version000900Date20261009000000 extends SimpleMigrationStep {
 	) {
 	}
 
+	#[\Override]
 	public function postSchemaChange(IOutput $output, Closure $schemaClosure, array $options): void {
 		$qb = $this->db->getQueryBuilder();
 		$qb->select('rs.share_id')

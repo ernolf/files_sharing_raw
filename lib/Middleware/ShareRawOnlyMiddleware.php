@@ -30,6 +30,7 @@ class ShareRawOnlyMiddleware extends Middleware {
 	) {
 	}
 
+	#[\Override]
 	public function beforeController($controller, $methodName): void {
 		$path = $this->request->getPathInfo();
 		if (!is_string($path)) {
