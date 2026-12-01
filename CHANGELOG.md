@@ -9,6 +9,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.9.1] - 2026-12-01
+
+### Fixed
+
+- Match path_contains against the requested path (#134)
+- Declare the redirect query string safe for the redirect target (#180)
+- Keep the app icon an outline in the app list (#201)
+- Exclude vendor-bin/ from the string extraction (#204)
+
+[0.9.1]: https://github.com/ernolf/files_sharing_raw/releases/tag/v0.9.1
+
 ## [0.9.0] - 2026-10-10
 
 ### Added
