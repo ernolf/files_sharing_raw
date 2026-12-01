@@ -1,0 +1,275 @@
+# SPDX-FileCopyrightText: 2026 [ernolf] Raphael Gradenwitz <raphael.gradenwitz@googlemail.com>
+# SPDX-License-Identifier: MIT
+#
+# ncmake dependency updater: every day, on every stable* maintenance line whose
+# workflows ncmake manages, runs make deps-audit FIX=1 of ncmake and opens a pull
+# request against the line when that changed a lock file.
+#
+# Dependabot opens security updates on the default branch only, and its version
+# updates of npm reach the direct dependencies only. A vulnerable package deeper
+# in the npm lock file of a maintenance line is therefore left to the
+# maintainer; lint-deps reports it every day, and this workflow updates it. The
+# default branch stays with Dependabot.
+#
+# make deps-audit FIX=1 updates each vulnerable package whose fixed release the
+# declared constraints allow, with the command its finding names, and audits
+# again. One whose fix a constraint excludes needs a wider constraint, which is
+# a decision of the maintainer, and stays. The pull request carries the changed
+# package.json, lock files and composer.json; a vendor/ the repository commits
+# is not part of it, make build refreshes it from composer.lock.
+#
+# The log and the pull request of a public repository are public, so they name
+# the package, the locked version and the fixed version, never the advisory
+# text; make deps-audit shows that. The report of the audit stays out of the log.
+#
+# A comment of "@ncmake-updater rebase" on a pull request of this workflow
+# re-runs the update of its line, which rebuilds the branch on the current base
+# through the API, so the commit stays verified. On any other pull request the
+# comment is left alone, for the other workflows that answer it.
+#
+# Authentication is the GitHub App of the workflow updater (Contents and Pull
+# requests: write), minted per run as a short-lived token, which pushes the
+# branch with verified, signed commits and whose pull request runs the gates,
+# lint-deps among them. Its credentials are the NCMAKE_UPDATER_CLIENT_ID and
+# NCMAKE_UPDATER_PRIVATE_KEY secrets. See
+# https://github.com/ernolf/ncmake/wiki/GitHub-App.
+
+name: ncmake deps update
+
+on:
+  schedule:
+    # Daily at 05:45 UTC, after the daily run of lint-deps. GitHub starts
+    # scheduled runs on a best-effort basis, often hours late.
+    - cron: '45 5 * * *'
+  workflow_dispatch:
+  # React to a merge so the cleanup job can remove the updater's own branch.
+  # This fires for every closed pull request in the repository; the cleanup job
+  # filters down to a merged ncmake/deps/security-update-<branch>.
+  pull_request:
+    types: [closed]
+  # "@ncmake-updater rebase" in a pull request comment; the branches job filters
+  # down to comments on a pull request of this workflow that carry the command.
+  issue_comment: # zizmor: ignore[dangerous-triggers] commands only from OWNER/MEMBER/COLLABORATOR, no comment text in run:, a branch of this repository checked out, never the pull request head
+    types: [created]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ncmake-deps-update
+  cancel-in-progress: false
+
+env:
+  NCMAKE_BOOTSTRAP: https://raw.githubusercontent.com/ernolf/ncmake/main/bootstrap/GNUmakefile
+
+jobs:
+  branches:
+    # Who may ask is what matters for the command, and that is the author
+    # association -- without it any passer-by could force-push an updater branch.
+    if: >-
+      github.event_name == 'schedule'
+      || github.event_name == 'workflow_dispatch'
+      || (
+        github.event_name == 'issue_comment'
+        && github.event.issue.pull_request
+        && contains(github.event.comment.body, '@ncmake-updater rebase')
+        && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'),
+          github.event.comment.author_association)
+      )
+    runs-on: ubuntu-latest
+    # A reaction on a comment of a pull request needs Pull requests: write.
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - name: Pick the branches
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.issue.number }}
+        run: |
+          bases=
+          if [ "$EVENT" = issue_comment ]; then
+            # The command rebuilds the pull request it is written on, and only
+            # one of this workflow, pushed to this repository.
+            read -r head base head_repo < <(gh api "repos/$REPO/pulls/$PR" \
+              --jq '"\(.head.ref) \(.base.ref) \(.head.repo.full_name)"')
+            if [ "$head_repo" = "$REPO" ] && [ "$head" = "ncmake/deps/security-update-$base" ]; then
+              bases=$base
+            fi
+          else
+            # Only the lines ncmake manages workflows on, as workflow-updater.yml
+            # and lint-deps.yml pick them.
+            for b in $(gh api --paginate "repos/$REPO/branches" --jq '.[].name | select(startswith("stable"))'); do
+              if gh api "repos/$REPO/contents/.github/workflows/.ncmake-workflows.json?ref=$b" --silent 2>/dev/null; then
+                bases=$(printf '%s\n%s' "$bases" "$b")
+              fi
+            done
+          fi
+          matrix=$(printf '%s\n' "$bases" | jq -Rsc \
+            'split("\n") | map(select(length > 0)) | map({base: ., branch: ("ncmake/deps/security-update-" + .)})')
+          printf 'Branches to update:\n%s\n' "$bases"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+      - name: Acknowledge the command
+        if: github.event_name == 'issue_comment' && steps.pick.outputs.matrix != '[]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method POST \
+            "repos/${{ github.repository }}/issues/comments/${{ github.event.comment.id }}/reactions" \
+            -f content=eyes
+
+  update:
+    needs: branches
+    # A repository without stable* line, or a command on another pull request,
+    # picks no branch.
+    if: needs.branches.outputs.matrix != '[]'
+    name: update (${{ matrix.base }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.branches.outputs.matrix) }}
+    # Reacting to the comment is the only thing the default token is used for
+    # here; everything that touches the repository runs on the app token.
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Create app token
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ secrets.NCMAKE_UPDATER_CLIENT_ID }}
+          private-key: ${{ secrets.NCMAKE_UPDATER_PRIVATE_KEY }}
+          # Without these the token carries every permission of the app.
+          permission-contents: write # push the update branch
+          permission-pull-requests: write # open the pull request
+          permission-metadata: read
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.base }}
+          persist-credentials: false
+
+      - name: Fetch ncmake
+        env:
+          # make dev-init lists the ncmake modules through the GitHub API, which
+          # answers an anonymous call from a shared hosted runner with 403 every
+          # so often.
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ncmake-bootstrap.mk" "$NCMAKE_BOOTSTRAP"
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory dev-init
+
+      - name: Run make deps-audit FIX=1
+        id: fix
+        run: |
+          out="$RUNNER_TEMP/deps-audit.txt"
+          json="$RUNNER_TEMP/deps-audit.json"
+          rc=0
+          # The report quotes the advisories, so only the progress lines reach
+          # the public log, and the whole output only when the run fails.
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory deps-audit FIX=1 JSON="$json" > "$out" 2>&1 || rc=$?
+          grep '^==>' "$out" || true
+          if test "$rc" != 0 || ! test -s "$json"; then
+            cat "$out"
+            echo "::error::make deps-audit FIX=1 could not be carried out."
+            exit 1
+          fi
+          # create-pull-request stages add-paths with one git add, which stages
+          # nothing when a path does not exist, so only the changed files are
+          # named.
+          paths=$(git diff --name-only | grep -E '(^|/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|composer\.json|composer\.lock)$' | paste -sd, -)
+          echo "paths=$paths" >> "$GITHUB_OUTPUT"
+          body="$RUNNER_TEMP/body.md"
+          {
+            echo 'Automated by the ncmake dependency updater.'
+            echo
+            echo '`make deps-audit FIX=1` updated the dependencies with a published vulnerability whose fixed release the declared constraints allow:'
+            echo
+            echo '| Package | Manager | Locked | Fixed in | After the update |'
+            echo '| --- | --- | --- | --- | --- |'
+            while read -r manager package version fixed; do
+              left=$(jq -r --arg p "$package" '[.findings[] | select(.security == true and .package == $p) | .version] | unique | join(", ")' "$json")
+              state=fixed
+              test -z "$left" || state="still vulnerable: $left"
+              echo "| \`$package\` | $manager | $version | $fixed | $state |"
+            done < build/reports/deps-audit-fix.txt
+            echo
+            echo '`make deps-audit` shows the advisories. Review the diff and merge.'
+            echo
+            echo '---'
+            echo
+            echo 'Commands, written as a comment on this pull request:'
+            echo
+            echo '- `@ncmake-updater rebase` rebuilds this branch on top of the current base'
+          } > "$body"
+          if test -n "$paths"; then cat "$body" >> "$GITHUB_STEP_SUMMARY"; else echo 'Nothing to update.' | tee -a "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Open pull request
+        if: steps.fix.outputs.paths != ''
+        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          sign-commits: true
+          signoff: true
+          base: ${{ matrix.base }}
+          branch: ${{ matrix.branch }}
+          delete-branch: true
+          add-paths: ${{ steps.fix.outputs.paths }}
+          title: 'build(deps): update vulnerable dependencies'
+          commit-message: 'build(deps): update vulnerable dependencies'
+          body-path: ${{ runner.temp }}/body.md
+
+      - name: Report the command as done
+        if: github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method POST \
+            "repos/${{ github.repository }}/issues/comments/${{ github.event.comment.id }}/reactions" \
+            -f content=rocket
+
+  cleanup:
+    # Delete the updater's own branch as soon as its pull request is merged. It
+    # only ever touches an ncmake/deps/security-update-<branch> pushed to this
+    # repository, never a fork's branch of the same name.
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.merged == true
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && startsWith(github.event.pull_request.head.ref, 'ncmake/deps/security-update-')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create app token
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ secrets.NCMAKE_UPDATER_CLIENT_ID }}
+          private-key: ${{ secrets.NCMAKE_UPDATER_PRIVATE_KEY }}
+          permission-contents: write # delete the branch
+          permission-metadata: read
+
+      - name: Delete the merged updater branch if it is still there
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          ref="repos/${{ github.repository }}/git/refs/heads/$HEAD_REF"
+          # The setting "Automatically delete head branches" may have removed it
+          # already; a redundant run is a quiet no-op.
+          if gh api "$ref" >/dev/null 2>&1; then
+            gh api --method DELETE "$ref" \
+              || echo "Branch was removed concurrently; nothing to do."
+          else
+            echo "Branch already deleted; nothing to do."
+          fi
