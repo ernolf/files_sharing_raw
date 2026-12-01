@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-01
+
+### Added
+
+- Support Nextcloud 36 on PHP 8.3 to 8.6 (#211)
+
+[0.10.0]: https://github.com/ernolf/files_sharing_raw/releases/tag/v0.10.0
+
 ## [0.9.1] - 2026-12-01
 
 ### Fixed
