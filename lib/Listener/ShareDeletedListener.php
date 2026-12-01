@@ -22,6 +22,7 @@ class ShareDeletedListener implements IEventListener {
 		$this->registry = $registry;
 	}
 
+	#[\Override]
 	public function handle(Event $event): void {
 		if (!($event instanceof ShareDeletedEvent)) {
 			return;

@@ -48,6 +48,7 @@ class Application extends App implements IBootstrap {
 		parent::__construct(self::APP_ID, $urlParams);
 	}
 
+	#[\Override]
 	public function register(IRegistrationContext $context): void {
 		$this->registerServices($context);
 		$this->registerControllers($context);
@@ -62,6 +63,7 @@ class Application extends App implements IBootstrap {
 		$context->registerMiddleware(ShareRawOnlyMiddleware::class, true);
 	}
 
+	#[\Override]
 	public function boot(IBootContext $context): void {
 	}
 

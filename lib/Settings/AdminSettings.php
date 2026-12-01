@@ -25,6 +25,7 @@ class AdminSettings implements ISettings {
 	) {
 	}
 
+	#[\Override]
 	public function getForm(): TemplateResponse {
 		$this->initialState->provideInitialState(
 			'csp_editor_group',
@@ -40,12 +41,14 @@ class AdminSettings implements ISettings {
 		return new TemplateResponse(Application::APP_ID, 'admin');
 	}
 
+	#[\Override]
 	public function getSection(): string {
 		return 'sharing';
 	}
 
 	// Core sharing settings use 0 to 40 (files_sharing, federatedfilesharing,
 	// federation, sharebymail); 50 places this section after them.
+	#[\Override]
 	public function getPriority(): int {
 		return 50;
 	}

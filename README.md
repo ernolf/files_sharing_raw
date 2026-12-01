@@ -19,5 +19,6 @@
 
 The documentation lives in the **[wiki](https://github.com/ernolf/files_sharing_raw/wiki)**.
 
+* **Nextcloud 34 and 35** are served by the 0.9 release line. Its README is on the [`stable0.9`](https://github.com/ernolf/files_sharing_raw/blob/stable0.9/README.md) branch.
 * **Nextcloud 32 and 33** are served by the 0.7 release line. Its README is on the [`stable0.7`](https://github.com/ernolf/files_sharing_raw/blob/stable0.7/README.md) branch.
 * The [previous single-page README](https://github.com/ernolf/files_sharing_raw/blob/a1d329876e107f12ea53abab926e3bca76801156/README.md) stays available as it was before the move to the wiki.
