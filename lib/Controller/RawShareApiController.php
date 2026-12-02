@@ -13,7 +13,6 @@ use OCA\FilesSharingRaw\Service\RawShareRegistry;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http\Attribute\NoAdminRequired;
 use OCP\AppFramework\Http\DataResponse;
-use OCP\Files\IRootFolder;
 use OCP\IConfig;
 use OCP\IGroupManager;
 use OCP\IRequest;
@@ -26,7 +25,6 @@ class RawShareApiController extends Controller {
 	private IUserSession $userSession;
 	private RawShareRegistry $registry;
 	private PublicUrlBuilder $urlBuilder;
-	private IRootFolder $rootFolder;
 	private IConfig $config;
 	private IGroupManager $groupManager;
 
@@ -37,7 +35,6 @@ class RawShareApiController extends Controller {
 		IUserSession $userSession,
 		RawShareRegistry $registry,
 		PublicUrlBuilder $urlBuilder,
-		IRootFolder $rootFolder,
 		IConfig $config,
 		IGroupManager $groupManager,
 	) {
@@ -46,7 +43,6 @@ class RawShareApiController extends Controller {
 		$this->userSession = $userSession;
 		$this->registry = $registry;
 		$this->urlBuilder = $urlBuilder;
-		$this->rootFolder = $rootFolder;
 		$this->config = $config;
 		$this->groupManager = $groupManager;
 	}
@@ -137,71 +133,6 @@ class RawShareApiController extends Controller {
 		]);
 	}
 
-	#[NoAdminRequired]
-	public function listByFileId(int $fileId): DataResponse {
-		$user = $this->userSession->getUser();
-		if ($user === null) {
-			return new DataResponse(['error' => 'not_authenticated'], 401);
-		}
-		$uid = $user->getUID();
-
-		// Resolve the node within the current user's view (mounts included).
-		try {
-			$userFolder = $this->rootFolder->getUserFolder($uid);
-			$nodes = $userFolder->getById($fileId);
-		} catch (\Throwable $e) {
-			return new DataResponse(['error' => 'not_found'], 404);
-		}
-
-		if (!is_array($nodes) || count($nodes) === 0) {
-			return new DataResponse(['fileId' => $fileId, 'shares' => []]);
-		}
-
-		$node = $nodes[0];
-
-		// Get public link shares for this node (best-effort, never throw).
-		try {
-			$shares = $this->shareManager->getSharesBy($uid, IShare::TYPE_LINK, $node, true, 200, 0);
-		} catch (\Throwable $e) {
-			$shares = [];
-		}
-
-		$out = [];
-		foreach ($shares as $share) {
-			try {
-				if ($share->getShareType() !== IShare::TYPE_LINK) {
-					continue;
-				}
-				$shareId = $this->normalizeShareId($share->getId());
-				if ($shareId <= 0) {
-					continue;
-				}
-
-				// Only allow share initiator or share owner to see/manage raw exposure here.
-				$sharedBy = (string)$share->getSharedBy();
-				$owner = (string)$share->getShareOwner();
-				if ($sharedBy !== $uid && $owner !== $uid) {
-					continue;
-				}
-
-				$token = (string)$share->getToken();
-				$out[] = [
-					'shareId' => $shareId,
-					'token' => $token,
-					'enabled' => $share->getPassword() === null && $this->registry->isEnabled($shareId),
-					'rawUrl' => $this->urlBuilder->publicTokenUrl($token),
-				];
-			} catch (\Throwable $e) {
-				continue;
-			}
-		}
-
-		return new DataResponse([
-			'fileId' => $fileId,
-			'shares' => $out,
-		]);
-	}
-
 	private function getEditableLinkShareOrNull(int $shareId): ?IShare {
 		$user = $this->userSession->getUser();
 		if ($user === null) {
@@ -252,14 +183,5 @@ class RawShareApiController extends Controller {
 			}
 		}
 		return (bool)$v;
-	}
-
-	private function normalizeShareId(string $rawId): int {
-		// Nextcloud can return "<provider>:<id>" (e.g. "ocinternal:1473").
-		if (str_contains($rawId, ':')) {
-			$rawId = substr($rawId, strrpos($rawId, ':') + 1);
-		}
-		$n = (int)$rawId;
-		return $n > 0 ? $n : 0;
 	}
 }
