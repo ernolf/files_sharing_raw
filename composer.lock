@@ -4,9 +4,8 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "e5e37efb043020c0805decaa5c4347e9",
-    "packages": [],
-    "packages-dev": [
+    "content-hash": "dabd7e204d9d8cf689188d95115c1f6b",
+    "packages": [
         {
             "name": "bamarni/composer-bin-plugin",
             "version": "1.9.1",
@@ -65,6 +64,7 @@
             "time": "2026-02-04T10:18:12+00:00"
         }
     ],
+    "packages-dev": [],
     "aliases": [],
     "minimum-stability": "stable",
     "stability-flags": {},
