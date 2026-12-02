@@ -8,8 +8,6 @@
 namespace OCA\FilesSharingRaw\Service;
 
 use OCP\IConfig;
-use OCP\Share\IManager;
-use OCP\Share\IShare;
 
 class CspManager {
 
@@ -21,8 +19,6 @@ class CspManager {
 
 	/** @var IConfig */
 	protected $configService;
-	/** @var IManager */
-	protected $shareManager;
 	/** @var RawShareRegistry */
 	protected $rawRegistry;
 
@@ -34,9 +30,8 @@ class CspManager {
 	 *
 	 * @param IConfig $configService Nextcloud config service (use $this->config in controllers)
 	 */
-	public function __construct(IConfig $configService, IManager $shareManager, RawShareRegistry $rawRegistry) {
+	public function __construct(IConfig $configService, RawShareRegistry $rawRegistry) {
 		$this->configService = $configService;
-		$this->shareManager = $shareManager;
 		$this->rawRegistry = $rawRegistry;
 		// initialize the running hardFallback from the class constant
 		$this->hardFallback = self::HARD_FALLBACK;
@@ -60,9 +55,10 @@ class CspManager {
 	 * Note: configuration is read from IConfig on every call using getSystemValue('raw_csp', []).
 	 *
 	 * @param object $fileNode object that provides getName() and getMimeType()
+	 * @param int|null $shareId id of the link share the caller resolved from the token, null for a private request
 	 * @return string single-line CSP header value
 	 */
-	public function determineCspForRequest($fileNode) {
+	public function determineCspForRequest($fileNode, ?int $shareId = null) {
 		$hardFallback = $this->hardFallback;
 
 		// Read admin-provided raw_csp from Nextcloud system config (always read fresh).
@@ -103,21 +99,19 @@ class CspManager {
 				return $this->buildCspFromPolicy($tokens[$token]);
 			}
 
-			// DB CSP override (additive): only if the share is raw-enabled.
+			// DB CSP override (additive): only if the share is raw-enabled, which
+			// getCsp() checks. The caller already resolved the share, so the token
+			// is not looked up a second time.
 			// Best-effort and never throw from CSP logic.
-			try {
-				$share = $this->shareManager->getShareByToken($token);
-				if ($share->getShareType() === IShare::TYPE_LINK) {
-					$shareId = (int)$share->getId();
-					if ($shareId > 0 && $this->rawRegistry->isEnabled($shareId)) {
-						$dbCsp = $this->rawRegistry->getCsp($shareId);
-						if ($dbCsp !== null && trim($dbCsp) !== '') {
-							return $this->sanitizeCspString($dbCsp);
-						}
+			if ($shareId !== null && $shareId > 0) {
+				try {
+					$dbCsp = $this->rawRegistry->getCsp($shareId);
+					if ($dbCsp !== null && trim($dbCsp) !== '') {
+						return $this->sanitizeCspString($dbCsp);
 					}
+				} catch (\Throwable $e) {
+					// ignore
 				}
-			} catch (\Throwable $e) {
-				// ignore
 			}
 		}
 

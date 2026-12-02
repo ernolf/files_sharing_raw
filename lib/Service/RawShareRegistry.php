@@ -14,6 +14,13 @@ use OCP\AppFramework\Utility\ITimeFactory;
 class RawShareRegistry {
 	private RawShareMapper $mapper;
 	private ITimeFactory $time;
+	/**
+	 * Result of getMeta() per share id for the rest of the request: the raw
+	 * delivery asks for the same share in the controller and in the CspManager.
+	 *
+	 * @var array<int, RawShare|null>
+	 */
+	private array $metaByShareId = [];
 
 	public function __construct(RawShareMapper $mapper, ITimeFactory $time) {
 		$this->mapper = $mapper;
@@ -21,11 +28,13 @@ class RawShareRegistry {
 	}
 
 	public function getMeta(int $shareId): ?RawShare {
-		$e = $this->mapper->findByShareIdOrNull($shareId);
-		if ($e === null) {
-			return null;
+		if (array_key_exists($shareId, $this->metaByShareId)) {
+			return $this->metaByShareId[$shareId];
 		}
-		return $e->isEnabled() ? $e : null;
+		$e = $this->mapper->findByShareIdOrNull($shareId);
+		$meta = ($e !== null && $e->isEnabled()) ? $e : null;
+		$this->metaByShareId[$shareId] = $meta;
+		return $meta;
 	}
 
 	public function isEnabled(int $shareId): bool {
@@ -59,12 +68,14 @@ class RawShareRegistry {
 	}
 
 	public function enable(int $shareId, ?string $csp, bool $rawOnly = false): RawShare {
+		unset($this->metaByShareId[$shareId]);
 		$now = $this->time->getTime();
 		$csp = $this->normalizeCsp($csp);
 		return $this->mapper->upsert($shareId, true, $csp, $now, $rawOnly);
 	}
 
 	public function disable(int $shareId): void {
+		unset($this->metaByShareId[$shareId]);
 		// Do not delete the row on disable. Keep it and just mark disabled so
 		// re-enabling does not create a fresh row — CSP and rawOnly are preserved.
 		$existing = $this->mapper->findByShareIdOrNull($shareId);
@@ -78,6 +89,7 @@ class RawShareRegistry {
 
 	public function purge(int $shareId): void {
 		// Hard delete: use only when the underlying share is really gone.
+		unset($this->metaByShareId[$shareId]);
 		$this->mapper->deleteByShareId($shareId);
 	}
 

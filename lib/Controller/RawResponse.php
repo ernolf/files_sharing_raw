@@ -368,8 +368,11 @@ trait RawResponse {
 	 *   (closes an active session, disables session cookies for the remainder of the request,
 	 *   and removes already queued Set-Cookie headers).
 	 * - For HEAD requests, sends headers only and exits.
+	 *
+	 * $shareId is the id of the link share a public request resolved, so the
+	 * CspManager need not look the token up again; null for a private request.
 	 */
-	protected function returnRawResponse($fileNode) {
+	protected function returnRawResponse($fileNode, ?int $shareId = null) {
 		if ($fileNode->getType() === 'dir') {
 			// If the requested path is a folder, try to return its index.html.
 			try {
@@ -469,7 +472,7 @@ trait RawResponse {
 		}
 
 		// Use the provided manager
-		$csp = $this->cspManager->determineCspForRequest($fileNode);
+		$csp = $this->cspManager->determineCspForRequest($fileNode, $shareId);
 
 		// Ensure not empty (defensive but not silent fallback)
 		// If empty, throw so admin/developer notices misconfiguration
