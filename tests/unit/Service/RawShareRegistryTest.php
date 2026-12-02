@@ -61,6 +61,57 @@ class RawShareRegistryTest extends TestCase {
 		self::assertTrue($this->registry->isEnabled(5));
 	}
 
+	// == one read per request ==
+
+	public function testTheRowIsReadOncePerRequest(): void {
+		$this->mapper->expects(self::once())
+			->method('findByShareIdOrNull')
+			->with(5)
+			->willReturn($this->entity(true, "default-src 'self'"));
+
+		self::assertTrue($this->registry->isEnabled(5));
+		self::assertSame("default-src 'self'", $this->registry->getCsp(5));
+		self::assertNotNull($this->registry->getMeta(5));
+	}
+
+	public function testAMissingRowIsReadOncePerRequest(): void {
+		$this->mapper->expects(self::once())->method('findByShareIdOrNull')->willReturn(null);
+
+		self::assertFalse($this->registry->isEnabled(5));
+		self::assertNull($this->registry->getCsp(5));
+	}
+
+	public function testEnableForgetsTheRowReadBefore(): void {
+		$this->time->method('getTime')->willReturn(1000);
+		$this->mapper->method('findByShareIdOrNull')
+			->willReturnOnConsecutiveCalls(null, $this->entity(true));
+		$this->mapper->method('upsert')->willReturn($this->entity(true));
+
+		self::assertFalse($this->registry->isEnabled(5));
+		$this->registry->enable(5, null);
+		self::assertTrue($this->registry->isEnabled(5));
+	}
+
+	public function testDisableForgetsTheRowReadBefore(): void {
+		$this->time->method('getTime')->willReturn(2000);
+		$this->mapper->method('findByShareIdOrNull')
+			->willReturnOnConsecutiveCalls($this->entity(true), $this->entity(true), $this->entity(false));
+		$this->mapper->method('upsert')->willReturn($this->entity(false));
+
+		self::assertTrue($this->registry->isEnabled(5));
+		$this->registry->disable(5);
+		self::assertFalse($this->registry->isEnabled(5));
+	}
+
+	public function testPurgeForgetsTheRowReadBefore(): void {
+		$this->mapper->method('findByShareIdOrNull')
+			->willReturnOnConsecutiveCalls($this->entity(true), null);
+
+		self::assertTrue($this->registry->isEnabled(5));
+		$this->registry->purge(5);
+		self::assertFalse($this->registry->isEnabled(5));
+	}
+
 	// == getCsp / getStoredCsp ==
 
 	public function testGetCspOnlyForEnabledShares(): void {
