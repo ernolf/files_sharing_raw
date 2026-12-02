@@ -14,6 +14,11 @@
 # original commit messages, sign-offs included, go into the commit message,
 # each with the "(cherry picked from commit ...)" line git cherry-pick -x adds.
 #
+# The backport pull request carries the labels of the original and the label
+# backport, which the job creates where the repository lacks it. It is assigned
+# to the assignees of the original, or to the author of the command when the
+# original has none.
+#
 # A conflict, an unknown branch or a command from someone without write access
 # leaves no branch behind: the job answers on the pull request with the reason
 # and, for a conflict, the commands for a manual backport.
@@ -92,15 +97,18 @@ jobs:
           # leading dot, dash or slash or a trailing dot or slash does not
           # count: git refuses such a name, and ".." could climb out of the
           # API path the name is put into. Several commands for one branch
-          # leave the newest, and the comments come oldest first.
+          # leave the newest, and the comments come oldest first. The author
+          # of the command is the assignee of the backport when the pull
+          # request has none.
           targets=$(jq -c --argjson allowed "$allowed" '
             [ .[]
               | select(.author_association as $a | $allowed | index($a))
               | .id as $id
+              | .user.login as $user
               | .body | split("\n")[] | rtrimstr("\r")
               | capture("^/backport to (?<branch>[A-Za-z0-9._/-]+) *$")
               | select(.branch | contains("..") or test("^[-./]|[./]$|//") | not)
-              | {branch, comment: $id} ]
+              | {branch, comment: $id, user: $user} ]
             | group_by(.branch) | map(last)' "$comments")
 
           react() {
@@ -167,6 +175,7 @@ jobs:
       PR: ${{ github.event.issue.number || github.event.pull_request.number }}
       TARGET: ${{ matrix.branch }}
       COMMENT_ID: ${{ matrix.comment }}
+      COMMENT_USER: ${{ matrix.user }}
       BACKPORT_BRANCH: ncmake/backport/${{ github.event.issue.number || github.event.pull_request.number }}/${{ matrix.branch }}
     steps:
       - name: Create app token
@@ -290,6 +299,36 @@ jobs:
             Commits:
 
             ${{ steps.apply.outputs.commits }}
+
+      # On the default token: it already has issues and pull-requests write,
+      # so the app token needs no further permission.
+      - name: Label and assign the backport pull request
+        if: steps.apply.outputs.changed == 'true' && steps.cpr.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BACKPORT_PR: ${{ steps.cpr.outputs.pull-request-number }}
+        run: |
+          # Read now rather than from the event, so a label or an assignee set
+          # between the command and the merge is carried as well.
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR" > "$RUNNER_TEMP/original.json"
+
+          # The label backport is created where the repository lacks it. The
+          # jobs of the other target branches run at the same time and may
+          # create it first, so a refused creation counts once the label exists.
+          if ! gh api "repos/$GITHUB_REPOSITORY/labels/backport" > /dev/null 2>&1; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/labels" \
+              -f name=backport -f color=c5def5 \
+              -f description="Backport of a change to a maintenance branch" > /dev/null \
+              || gh api "repos/$GITHUB_REPOSITORY/labels/backport" > /dev/null
+          fi
+
+          jq '{labels: ([.labels[].name] + ["backport"] | unique)}' "$RUNNER_TEMP/original.json" \
+            | gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$BACKPORT_PR/labels" --input - > /dev/null
+
+          jq --arg user "$COMMENT_USER" \
+            '{assignees: ([.assignees[].login] | if length == 0 then [$user] else . end)}' \
+            "$RUNNER_TEMP/original.json" \
+            | gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$BACKPORT_PR/assignees" --input - > /dev/null
 
       - name: Report the backport as done
         if: steps.apply.outputs.changed == 'true'
