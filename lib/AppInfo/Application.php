@@ -162,14 +162,12 @@ class Application extends App implements IBootstrap {
 			$registry = $container->get('RawShareRegistry');
 			/** @var PublicUrlBuilder $publicUrlBuilder */
 			$publicUrlBuilder = $container->get('PublicUrlBuilder');
-			/** @var IRootFolder $rootFolder */
-			$rootFolder = $container->get('OCP\Files\IRootFolder');
 			/** @var IConfig $config */
 			$config = $container->get('OCP\IConfig');
 			/** @var IGroupManager $groupManager */
 			$groupManager = $container->get('OCP\IGroupManager');
 
-			return new RawShareApiController($appName, $request, $shareManager, $userSession, $registry, $publicUrlBuilder, $rootFolder, $config, $groupManager);
+			return new RawShareApiController($appName, $request, $shareManager, $userSession, $registry, $publicUrlBuilder, $config, $groupManager);
 		});
 	}
 }

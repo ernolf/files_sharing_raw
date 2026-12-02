@@ -13,7 +13,6 @@ use OCA\FilesSharingRaw\Controller\RawShareApiController;
 use OCA\FilesSharingRaw\Service\PublicUrlBuilder;
 use OCA\FilesSharingRaw\Service\RawShareRegistry;
 use OCP\AppFramework\Http;
-use OCP\Files\IRootFolder;
 use OCP\IConfig;
 use OCP\IGroupManager;
 use OCP\IRequest;
@@ -51,7 +50,6 @@ class RawShareApiControllerTest extends TestCase {
 			$userSession,
 			$this->registry,
 			$this->createMock(PublicUrlBuilder::class),
-			$this->createMock(IRootFolder::class),
 			$this->createMock(IConfig::class),
 			$groupManager,
 		);
