@@ -115,6 +115,10 @@ trait RawResponse {
 	/**
 	 * Resolve an absolute local filesystem path for the given node if possible.
 	 * Returns null if the node cannot be mapped to a local file (e.g. some external storages).
+	 *
+	 * A storage that is not local (object store, server-side encryption, external
+	 * storage) answers getLocalFile() with a temp copy of the whole file, so it is
+	 * never asked.
 	 */
 	protected function tryResolveLocalPath($fileNode): ?string {
 		try {
@@ -123,7 +127,10 @@ trait RawResponse {
 			}
 			$storage = $fileNode->getStorage();
 			$internalPath = $fileNode->getInternalPath();
-			if (!is_object($storage) || !is_callable([$storage, 'getLocalFile'])) {
+			if (!is_object($storage) || !is_callable([$storage, 'isLocal']) || !is_callable([$storage, 'getLocalFile'])) {
+				return null;
+			}
+			if (!$storage->isLocal()) {
 				return null;
 			}
 			$local = $storage->getLocalFile($internalPath);
@@ -165,17 +172,70 @@ trait RawResponse {
 	}
 
 	/**
-	 * Try to offload the response body to the webserver (Apache X-Sendfile or Nginx X-Accel-Redirect).
+	 * Decide from the configuration alone whether the body may be offloaded to the
+	 * webserver, before any file is touched.
 	 *
 	 * System config knobs (config/config.php):
 	 * - raw_sendfile_backend: 'off' (default), 'apache', 'nginx'
-	 * - raw_sendfile_nginx_prefix: internal URI prefix, default '/_raw_sendfile'
 	 * - raw_sendfile_allow_private (bool, default false)
 	 * - raw_sendfile_min_size_mb (int, default 0)
+	 *
+	 * Returns 'apache' or 'nginx', or null with $reason set.
+	 */
+	protected function offloadBackend(?int $size, ?string &$reason): ?string {
+		$reason = 'unknown';
+
+		if (!isset($this->config) || !($this->config instanceof IConfig)) {
+			$reason = 'no_config';
+			return null;
+		}
+
+		$backend = strtolower((string)$this->config->getSystemValue('raw_sendfile_backend', 'off'));
+		if ($backend === '' || $backend === 'off') {
+			$reason = 'backend_off';
+			return null;
+		}
+		if ($backend !== 'apache' && $backend !== 'nginx') {
+			$reason = 'unknown_backend';
+			return null;
+		}
+
+		// Default: do NOT offload private (/u/...) responses unless explicitly enabled.
+		$allowPrivate = (bool)$this->config->getSystemValue('raw_sendfile_allow_private', false);
+		if ($this->isPrivateRawRequest() && !$allowPrivate) {
+			$reason = 'private_disallowed';
+			return null;
+		}
+
+		// Optional threshold: only offload when size is known and >= min size.
+		$minMb = (int)$this->config->getSystemValue('raw_sendfile_min_size_mb', 0);
+		if ($minMb > 0) {
+			if ($size === null) {
+				$reason = 'size_unknown';
+				return null;
+			}
+			$minBytes = $minMb * 1024 * 1024;
+			if ($size < $minBytes) {
+				$reason = 'too_small';
+				return null;
+			}
+		}
+
+		return $backend;
+	}
+
+	/**
+	 * Offload the response body to the webserver (Apache X-Sendfile or Nginx X-Accel-Redirect).
+	 *
+	 * $backend is what offloadBackend() returned.
+	 *
+	 * System config knobs (config/config.php):
+	 * - raw_sendfile_nginx_prefix: internal URI prefix, default '/_raw_sendfile'
 	 *
 	 * Returns true if offload headers were emitted and the caller should exit().
 	 */
 	protected function tryOffloadBodyToWebserver(
+		string $backend,
 		string $localPath,
 		string $mimetype,
 		?int $size,
@@ -184,38 +244,6 @@ trait RawResponse {
 		?string &$reason,
 	): bool {
 		$reason = 'unknown';
-
-		if (!isset($this->config) || !($this->config instanceof IConfig)) {
-			$reason = 'no_config';
-			return false;
-		}
-
-		$backend = strtolower((string)$this->config->getSystemValue('raw_sendfile_backend', 'off'));
-		if ($backend === '' || $backend === 'off') {
-			$reason = 'backend_off';
-			return false;
-		}
-
-		// Default: do NOT offload private (/u/...) responses unless explicitly enabled.
-		$allowPrivate = (bool)$this->config->getSystemValue('raw_sendfile_allow_private', false);
-		if ($this->isPrivateRawRequest() && !$allowPrivate) {
-			$reason = 'private_disallowed';
-			return false;
-		}
-
-		// Optional threshold: only offload when size is known and >= min size.
-		$minMb = (int)$this->config->getSystemValue('raw_sendfile_min_size_mb', 0);
-		if ($minMb > 0) {
-			if ($size === null) {
-				$reason = 'size_unknown';
-				return false;
-			}
-			$minBytes = $minMb * 1024 * 1024;
-			if ($size < $minBytes) {
-				$reason = 'too_small';
-				return false;
-			}
-		}
 
 		// Safety: only allow offload for files within the datadirectory.
 		if (!$this->isWithinDataDirectory($localPath)) {
@@ -499,9 +527,16 @@ trait RawResponse {
 
 		// Try to offload the body to the webserver (optional).
 		// This returns immediately from PHP while Apache/Nginx sends the file.
-		$localPath = $this->tryResolveLocalPath($fileNode);
-		$offloadReason = 'no_local_path';
-		if ($localPath !== null) {
+		// The local path is resolved only when the configuration allows an offload.
+		$offloadReason = 'unknown';
+		$backend = $this->offloadBackend(($size !== null ? (int)$size : null), $offloadReason);
+		$localPath = null;
+		if ($backend !== null) {
+			$localPath = $this->tryResolveLocalPath($fileNode);
+			$offloadReason = 'no_local_path';
+		}
+		$sniffed = false;
+		if ($backend !== null && $localPath !== null) {
 			// If content-based MIME detection is needed, sniff a small prefix from disk (cheap).
 			$filename = $fileNode->getName();
 			$ext = pathinfo((string)$filename, PATHINFO_EXTENSION);
@@ -510,13 +545,16 @@ trait RawResponse {
 				$sniffBytes = 32768;
 				$sniff = @file_get_contents($localPath, false, null, 0, $sniffBytes);
 				if ($sniff === false) {
+					// The stream below sniffs again when the offload does not happen.
 					$sniff = '';
+				} else {
+					$sniffed = true;
 				}
 				$mimetype = $this->getMimeType($fileNode, $sniff);
 			}
 
 			if ($this->tryOffloadBodyToWebserver(
-				$localPath, $mimetype, ($size !== null ? (int)$size : null), $etag, $lastModifiedHeader, $offloadReason
+				$backend, $localPath, $mimetype, ($size !== null ? (int)$size : null), $etag, $lastModifiedHeader, $offloadReason
 			)) {
 				exit;
 			}
@@ -558,14 +596,14 @@ trait RawResponse {
 		$ext = pathinfo((string)$filename, PATHINFO_EXTENSION);
 		$nodeMime = $fileNode->getMimeType();
 
-		if (empty($ext) || strtolower((string)$nodeMime) === 'application/octet-stream') {
+		// After a sniff of the local path above $mimetype is final; without any
+		// sniff it still holds the type of the node.
+		if (!$sniffed && (empty($ext) || strtolower((string)$nodeMime) === 'application/octet-stream')) {
 			$sniff = fread($stream, $sniffBytes);
 			if ($sniff === false) {
 				$sniff = '';
 			}
 			$mimetype = $this->getMimeType($fileNode, $sniff);
-		} else {
-			$mimetype = $this->getMimeType($fileNode, null);
 		}
 
 		// --- Send headers ---
