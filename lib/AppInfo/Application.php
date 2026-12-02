@@ -102,11 +102,9 @@ class Application extends App implements IBootstrap {
 		$c->registerService('CspManager', function ($container) {
 			/** @var IConfig $config */
 			$config = $container->query('OCP\IConfig');
-			/** @var IManager $shareManager */
-			$shareManager = $container->query('OCP\Share\IManager');
 			/** @var RawShareRegistry $registry */
 			$registry = $container->query('RawShareRegistry');
-			return new CspManager($config, $shareManager, $registry);
+			return new CspManager($config, $registry);
 		});
 
 		$c->registerService('PublicUrlBuilder', function ($container) {
