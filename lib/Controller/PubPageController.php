@@ -145,7 +145,7 @@ class PubPageController extends Controller {
 		} catch (\Throwable $e) {
 			$this->plainNotFound();
 		}
-		$this->returnRawResponse($node);
+		$this->returnRawResponse($node, (int)$share->getId());
 	}
 
 	#[NoAdminRequired]
@@ -182,7 +182,7 @@ class PubPageController extends Controller {
 		} catch (NotFoundException $e) {
 			$this->plainNotFound();
 		}
-		$this->returnRawResponse($fileNode);
+		$this->returnRawResponse($fileNode, (int)$share->getId());
 	}
 
 	#[NoAdminRequired]
