@@ -12,14 +12,11 @@ namespace OCA\FilesSharingRaw\Tests\Unit\Service;
 use OCA\FilesSharingRaw\Service\CspManager;
 use OCA\FilesSharingRaw\Service\RawShareRegistry;
 use OCP\IConfig;
-use OCP\Share\IManager;
-use OCP\Share\IShare;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 
 class CspManagerTest extends TestCase {
 	private IConfig&MockObject $config;
-	private IManager&MockObject $shareManager;
 	private RawShareRegistry&MockObject $registry;
 	private CspManager $manager;
 	/** @var string|null saved REQUEST_URI to restore in tearDown */
@@ -28,9 +25,8 @@ class CspManagerTest extends TestCase {
 	protected function setUp(): void {
 		parent::setUp();
 		$this->config = $this->createMock(IConfig::class);
-		$this->shareManager = $this->createMock(IManager::class);
 		$this->registry = $this->createMock(RawShareRegistry::class);
-		$this->manager = new CspManager($this->config, $this->shareManager, $this->registry);
+		$this->manager = new CspManager($this->config, $this->registry);
 		$this->savedRequestUri = $_SERVER['REQUEST_URI'] ?? null;
 	}
 
@@ -121,52 +117,52 @@ class CspManagerTest extends TestCase {
 	public function testDbCspIsUsedForRawEnabledShares(): void {
 		$_SERVER['REQUEST_URI'] = '/raw/aBc123/file.txt';
 		$this->withRawCsp(['extension' => ['txt' => 'img-src data:']]);
-
-		$share = $this->createMock(IShare::class);
-		$share->method('getShareType')->willReturn(IShare::TYPE_LINK);
-		$share->method('getId')->willReturn('42');
-		$this->shareManager->method('getShareByToken')->with('aBc123')->willReturn($share);
-		$this->registry->method('isEnabled')->with(42)->willReturn(true);
-		$this->registry->method('getCsp')->with(42)->willReturn("default-src  'self'");
+		$this->registry->expects(self::once())->method('getCsp')->with(42)->willReturn("default-src  'self'");
 
 		// DB CSP wins over the extension rule and is sanitized (double space collapsed)
-		self::assertSame("default-src 'self'", $this->manager->determineCspForRequest($this->fileNode()));
+		self::assertSame("default-src 'self'", $this->manager->determineCspForRequest($this->fileNode(), 42));
 	}
 
 	public function testDbCspIsUsedWithoutAnyRawCspConfig(): void {
 		$_SERVER['REQUEST_URI'] = '/raw/aBc123/file.txt';
 		$this->withRawCsp([]);
-
-		$share = $this->createMock(IShare::class);
-		$share->method('getShareType')->willReturn(IShare::TYPE_LINK);
-		$share->method('getId')->willReturn('42');
-		$this->shareManager->method('getShareByToken')->with('aBc123')->willReturn($share);
-		$this->registry->method('isEnabled')->with(42)->willReturn(true);
 		$this->registry->method('getCsp')->with(42)->willReturn("default-src 'self'");
 
 		// the per-share override does not depend on raw_csp being configured at all
-		self::assertSame("default-src 'self'", $this->manager->determineCspForRequest($this->fileNode()));
+		self::assertSame("default-src 'self'", $this->manager->determineCspForRequest($this->fileNode(), 42));
 	}
 
 	public function testDbCspIsIgnoredForDisabledShares(): void {
 		$_SERVER['REQUEST_URI'] = '/raw/aBc123/file.txt';
 		$this->withRawCsp(['extension' => ['txt' => 'img-src data:']]);
+		// getCsp() answers null for a share that is not raw-enabled
+		$this->registry->method('getCsp')->with(42)->willReturn(null);
 
-		$share = $this->createMock(IShare::class);
-		$share->method('getShareType')->willReturn(IShare::TYPE_LINK);
-		$share->method('getId')->willReturn('42');
-		$this->shareManager->method('getShareByToken')->willReturn($share);
-		$this->registry->method('isEnabled')->with(42)->willReturn(false);
+		self::assertSame('img-src data:', $this->manager->determineCspForRequest($this->fileNode(), 42));
+	}
+
+	public function testConfigTokenRuleWinsWithoutReadingTheDb(): void {
+		$_SERVER['REQUEST_URI'] = '/raw/aBc123/file.txt';
+		$this->withRawCsp(['token' => ['aBc123' => "default-src 'self'"]]);
+		$this->registry->expects(self::never())->method('getCsp');
+
+		self::assertSame("default-src 'self'", $this->manager->determineCspForRequest($this->fileNode(), 42));
+	}
+
+	public function testWithoutShareIdTheDbIsNotRead(): void {
+		$_SERVER['REQUEST_URI'] = '/raw/aBc123/file.txt';
+		$this->withRawCsp(['extension' => ['txt' => 'img-src data:']]);
+		$this->registry->expects(self::never())->method('getCsp');
 
 		self::assertSame('img-src data:', $this->manager->determineCspForRequest($this->fileNode()));
 	}
 
-	public function testShareLookupFailureNeverThrows(): void {
+	public function testDbFailureNeverThrows(): void {
 		$_SERVER['REQUEST_URI'] = '/raw/aBc123/file.txt';
 		$this->withRawCsp(['extension' => ['txt' => 'img-src data:']]);
-		$this->shareManager->method('getShareByToken')->willThrowException(new \Exception('gone'));
+		$this->registry->method('getCsp')->willThrowException(new \Exception('gone'));
 
-		self::assertSame('img-src data:', $this->manager->determineCspForRequest($this->fileNode()));
+		self::assertSame('img-src data:', $this->manager->determineCspForRequest($this->fileNode(), 42));
 	}
 
 	// == Path prefix matching ==
@@ -236,9 +232,9 @@ class CspManagerTest extends TestCase {
 		$this->withRawCsp([
 			'path_prefix' => ['/Documents/' => "default-src 'self'"],
 		]);
-		$this->shareManager->expects(self::never())->method('getShareByToken');
+		$this->registry->expects(self::never())->method('getCsp');
 
-		self::assertSame("default-src 'self'", $this->manager->determineCspForRequest($this->fileNode('page.html', 'text/html')));
+		self::assertSame("default-src 'self'", $this->manager->determineCspForRequest($this->fileNode('page.html', 'text/html'), 42));
 	}
 
 	// == path_contains matching ==
