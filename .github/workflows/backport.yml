@@ -23,6 +23,14 @@
 # leaves no branch behind: the job answers on the pull request with the reason
 # and, for a conflict, the commands for a manual backport.
 #
+# A comment of "@ncmake-updater rebase" on an open backport pull request runs
+# its backport again on the current target branch, as a new "/backport to" on
+# the original would, and answers on the backport pull request.
+# create-pull-request rebuilds the branch, so the pull request keeps its one
+# verified commit; GitHub's update button would add a merge commit to it. On
+# any other pull request the comment is left alone, for the updater workflows
+# that answer it.
+#
 # Authentication is the GitHub App of the workflow updater (Contents, Pull
 # requests and Workflows: write), so the backport pull request triggers CI and
 # may touch workflow files. Store its credentials as the
@@ -33,18 +41,21 @@
 name: ncmake backport
 
 on:
-  # "/backport to <branch>" in a pull request comment. issue_comment fires for
-  # every comment in the repository, plain issues included; the collect job
-  # filters down to pull request comments that carry the command.
+  # "/backport to <branch>" in a pull request comment, and "@ncmake-updater
+  # rebase" on a backport pull request. issue_comment fires for every comment
+  # in the repository, plain issues included; the collect job filters down to
+  # pull request comments that carry a command.
   issue_comment: # zizmor: ignore[dangerous-triggers] commands only from OWNER/MEMBER/COLLABORATOR, no comment text in run:
     types: [created]
-  # The merge of a pull request that has commands waiting. pull_request_target
-  # and not pull_request: on a pull request from a fork, pull_request runs
-  # without the secrets, so the app token could not be minted. No code of the
-  # pull request runs here. Its commits are only fetched and cherry-picked onto
-  # the target branch, and the backport pull request runs CI like any other.
-  pull_request_target: # zizmor: ignore[dangerous-triggers] no code of the pull request runs, its commits are only cherry-picked
-    types: [closed]
+  # The merge of a pull request that has commands waiting, seen as the push of
+  # its merge commit. A push runs with the secrets also when the pull request
+  # comes from a fork, so the app token can be minted; pull_request does not.
+  # pull_request_target, which did the same before, is blocked by GitHub's
+  # default policy for public repositories since December 2026. The run uses
+  # the workflow copy of the pushed branch, so a stable* branch needs the
+  # workflow as well. A merge into any other branch starts nothing.
+  push:
+    branches: [main, 'stable*']
 
 permissions:
   contents: read
@@ -58,11 +69,16 @@ jobs:
       (
         github.event_name == 'issue_comment'
         && github.event.issue.pull_request
-        && contains(github.event.comment.body, '/backport')
+        && (
+          contains(github.event.comment.body, '/backport')
+          || contains(github.event.comment.body, '@ncmake-updater rebase')
+        )
       )
       || (
-        github.event_name == 'pull_request_target'
-        && github.event.pull_request.merged == true
+        github.event_name == 'push'
+        && !github.event.created
+        && !github.event.deleted
+        && !github.event.forced
       )
     runs-on: ubuntu-latest
     # Reading the comments and answering them is all the default token does.
@@ -70,21 +86,49 @@ jobs:
       issues: write
       pull-requests: write
     outputs:
+      pr: ${{ steps.collect.outputs.pr }}
+      answer: ${{ steps.collect.outputs.answer }}
+      title: ${{ steps.collect.outputs.title }}
       targets: ${{ steps.collect.outputs.targets }}
     steps:
       - name: Collect the commands
         id: collect
         env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.issue.number || github.event.pull_request.number }}
           # Only an issue_comment event carries these.
+          PR: ${{ github.event.issue.number }}
           PR_STATE: ${{ github.event.issue.state }}
           PR_MERGED_AT: ${{ github.event.issue.pull_request.merged_at }}
         run: |
           comments="$RUNNER_TEMP/comments.json"
           if [ "$GITHUB_EVENT_NAME" = issue_comment ]; then
             jq -c '[.comment]' "$GITHUB_EVENT_PATH" > "$comments"
+            title=$(jq -r '.issue.title' "$GITHUB_EVENT_PATH")
           else
+            # The pull request whose merge this push is. Squash, merge and
+            # rebase all leave its merge_commit_sha at the new head of the
+            # branch. A new branch, a force push and a deleted branch never get
+            # here, so an old merge is not backported a second time. A push
+            # without a pull request, such as the commit of a bot, finds none.
+            # An empty answer is asked again a few times first, so a lookup
+            # that comes before the API knows the merge does not drop it.
+            merged="$RUNNER_TEMP/merged.json"
+            for i in 1 2 3 4; do
+              gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+                | jq -c --arg sha "$GITHUB_SHA" --arg base "$GITHUB_REF_NAME" \
+                  '[.[] | select(.merged_at != null and .merge_commit_sha == $sha and .base.ref == $base)] | first // empty' \
+                  > "$merged" && [ -s "$merged" ] && break
+              if [ "$i" -lt 4 ]; then
+                sleep $((i * 5))
+              fi
+            done
+            if [ ! -s "$merged" ]; then
+              echo "No pull request was merged as $GITHUB_SHA, so there is nothing to backport."
+              echo "targets=[]" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            PR=$(jq -r '.number' "$merged")
+            title=$(jq -r '.title' "$merged")
             gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" | jq -s -c 'add // []' > "$comments"
           fi
 
@@ -118,7 +162,44 @@ jobs:
             gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -f body="$1" > /dev/null
           }
 
-          if [ "$GITHUB_EVENT_NAME" = issue_comment ]; then
+          # "@ncmake-updater rebase" counts on a backport pull request of this
+          # repository, whose branch ncmake/backport/<number>/<base> names the
+          # original pull request and the line it was opened against. On any
+          # other pull request the command belongs to the updater workflows,
+          # and the comment goes on to the /backport checks, which leave it
+          # alone. The answers stay on the pull request the command is on.
+          answer_pr=$PR
+          original=
+          if [ "$GITHUB_EVENT_NAME" = issue_comment ] \
+              && jq -e '.[0].body | contains("@ncmake-updater rebase")' "$comments" > /dev/null; then
+            read -r head base head_repo < <(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" \
+              --jq '"\(.head.ref) \(.base.ref) \(.head.repo.full_name)"')
+            rest=${head#ncmake/backport/}
+            if [ "$head_repo" = "$GITHUB_REPOSITORY" ] && [ "$rest" != "$head" ] \
+                && [[ ${rest%%/*} =~ ^[0-9]+$ ]] && [ "${rest#*/}" = "$base" ]; then
+              original=${rest%%/*}
+            fi
+          fi
+
+          if [ -n "$original" ]; then
+            id=$(jq -r '.[0].id' "$comments")
+            if ! jq -e --argjson allowed "$allowed" '.[0].author_association as $a | $allowed | index($a)' "$comments" > /dev/null; then
+              answer "A rebase can be requested by the owner, members and collaborators of this repository only."
+              echo "targets=[]" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$PR_STATE" != open ]; then
+              answer "This pull request is closed, so there is nothing to rebase."
+              echo "targets=[]" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            react "$id" eyes
+            # The backport of the original to this line runs again, as a new
+            # "/backport to" on the original would.
+            targets=$(jq -c --arg branch "$base" '[{branch: $branch, comment: .[0].id, user: .[0].user.login}]' "$comments")
+            title=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$original" --jq '.title')
+            PR=$original
+          elif [ "$GITHUB_EVENT_NAME" = issue_comment ]; then
             id=$(jq -r '.[0].id' "$comments")
             # The job also runs for a comment that only mentions /backport, so
             # only a line that starts with the command gets an answer.
@@ -149,8 +230,13 @@ jobs:
             fi
           fi
 
-          echo "targets=$targets" >> "$GITHUB_OUTPUT"
-          echo "Backport targets: $targets"
+          {
+            echo "pr=$PR"
+            echo "answer=$answer_pr"
+            echo "title=$title"
+            echo "targets=$targets"
+          } >> "$GITHUB_OUTPUT"
+          echo "Backport targets of #$PR: $targets"
 
   backport:
     needs: collect
@@ -163,7 +249,7 @@ jobs:
     # A second command for the same pull request and branch waits for this one
     # instead of racing it on the same backport branch.
     concurrency:
-      group: ncmake-backport-${{ github.event.issue.number || github.event.pull_request.number }}-${{ matrix.branch }}
+      group: ncmake-backport-${{ needs.collect.outputs.pr }}-${{ matrix.branch }}
       cancel-in-progress: false
     # Reactions and answers run on the default token; everything that touches
     # the repository runs on the app token.
@@ -172,11 +258,14 @@ jobs:
       issues: write
       pull-requests: write
     env:
-      PR: ${{ github.event.issue.number || github.event.pull_request.number }}
+      PR: ${{ needs.collect.outputs.pr }}
+      # The pull request the command was written on: the original, or for a
+      # rebase the backport pull request.
+      ANSWER_PR: ${{ needs.collect.outputs.answer }}
       TARGET: ${{ matrix.branch }}
       COMMENT_ID: ${{ matrix.comment }}
       COMMENT_USER: ${{ matrix.user }}
-      BACKPORT_BRANCH: ncmake/backport/${{ github.event.issue.number || github.event.pull_request.number }}/${{ matrix.branch }}
+      BACKPORT_BRANCH: ncmake/backport/${{ needs.collect.outputs.pr }}/${{ matrix.branch }}
     steps:
       - name: Create app token
         id: app-token
@@ -217,7 +306,7 @@ jobs:
         id: apply
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          PR_TITLE: ${{ github.event.issue.title || github.event.pull_request.title }}
+          PR_TITLE: ${{ needs.collect.outputs.title }}
         run: |
           # The original commits, not the merge result: refs/pull/<n>/head keeps
           # them whichever way the pull request was merged. Merge commits are
@@ -251,7 +340,13 @@ jobs:
               echo "git switch -c $BACKPORT_BRANCH origin/$TARGET"
               echo "git cherry-pick -x ${commits[*]}"
               echo "# resolve the conflicts, then git cherry-pick --continue"
-              echo "git push origin $BACKPORT_BRANCH"
+              # A rebase finds the backport branch already there, and the
+              # branch rebuilt by hand has to replace it.
+              if git ls-remote --exit-code origin "refs/heads/$BACKPORT_BRANCH" > /dev/null; then
+                echo "git push --force origin $BACKPORT_BRANCH"
+              else
+                echo "git push origin $BACKPORT_BRANCH"
+              fi
               echo '```'
             } > "$RUNNER_TEMP/backport-failure.md"
             exit 1
@@ -300,6 +395,12 @@ jobs:
 
             ${{ steps.apply.outputs.commits }}
 
+            ---
+
+            Commands, written as a comment on this pull request:
+
+            - `@ncmake-updater rebase` rebuilds this branch on top of the current `${{ matrix.branch }}`
+
       # On the default token: it already has issues and pull-requests write,
       # so the app token needs no further permission.
       - name: Label and assign the backport pull request
@@ -343,7 +444,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
+          gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$ANSWER_PR/comments" \
             -f body="The change is already on \`$TARGET\`, so there is nothing to backport." > /dev/null
 
       # The failed steps leave their reason in backport-failure.md.
@@ -364,5 +465,5 @@ jobs:
           } > "$RUNNER_TEMP/answer.md"
           gh api --method POST "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID/reactions" \
             -f content=-1 > /dev/null || true
-          gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
+          gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$ANSWER_PR/comments" \
             -F body=@"$RUNNER_TEMP/answer.md" > /dev/null
