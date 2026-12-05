@@ -50,6 +50,10 @@ concurrency:
 
 env:
   NCMAKE_BOOTSTRAP: https://raw.githubusercontent.com/ernolf/ncmake/main/bootstrap/GNUmakefile
+  # Every call of the jobs to GitHub runs through this script of ncmake, on its
+  # terms: RETRY_MAX tries, RETRY_PAUSE seconds apart. curl fetches the script
+  # on the same terms, 30 tries 10 seconds apart, whatever failed.
+  NCMAKE_RETRY: https://raw.githubusercontent.com/ernolf/ncmake/main/lib/retry.sh
 
 jobs:
   branches:
@@ -61,6 +65,9 @@ jobs:
     outputs:
       refs: ${{ steps.list.outputs.refs }}
     steps:
+      - name: Fetch the retry script
+        run: curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/retry.sh" "$NCMAKE_RETRY"
+
       - name: List the stable branches
         id: list
         env:
@@ -69,8 +76,18 @@ jobs:
         run: |
           # The empty entry stands for the default branch the schedule runs on.
           lines=""
-          for b in $(gh api --paginate "repos/$REPO/branches" --jq '.[].name | select(startswith("stable"))'); do
-            if gh api "repos/$REPO/contents/.github/workflows/.ncmake-workflows.json?ref=$b" --silent 2>/dev/null; then
+          branches=$(sh "$RUNNER_TEMP/retry.sh" gh api --paginate "repos/$REPO/branches" --jq '.[].name | select(startswith("stable"))')
+          # gh fails the same way on a missing lock file as on a lost
+          # connection; curl's 404 is an answer to the retry script. The token
+          # goes to curl in a file only the job can read, so it does not show
+          # in the process list.
+          headers=$(mktemp)
+          trap 'rm -f "$headers"' EXIT
+          printf 'Authorization: Bearer %s\n' "$GH_TOKEN" > "$headers"
+          for b in $branches; do
+            lock=$(sh "$RUNNER_TEMP/retry.sh" --missing-ok curl -fsSL -H @"$headers" \
+              "$GITHUB_API_URL/repos/$REPO/contents/.github/workflows/.ncmake-workflows.json?ref=$b")
+            if [ -n "$lock" ]; then
               lines=$(printf '%s\n%s' "$lines" "$b")
             fi
           done
@@ -113,7 +130,9 @@ jobs:
           # so often.
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ncmake-bootstrap.mk" "$NCMAKE_BOOTSTRAP"
+          # curl's own retry, on the terms of the retry script of ncmake, which
+          # is not there yet: 30 tries, 10 seconds apart, whatever failed.
+          curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/ncmake-bootstrap.mk" "$NCMAKE_BOOTSTRAP"
           make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory dev-init
 
       - name: Run make deps-audit
