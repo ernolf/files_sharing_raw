@@ -60,6 +60,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # Every call of the jobs to GitHub runs through this script of ncmake, on its
+  # terms: RETRY_MAX tries, RETRY_PAUSE seconds apart. curl fetches the script
+  # on the same terms, 30 tries 10 seconds apart, whatever failed.
+  NCMAKE_RETRY: https://raw.githubusercontent.com/ernolf/ncmake/main/lib/retry.sh
+
 jobs:
   collect:
     # Reads the commands and turns them into one matrix entry per target branch.
@@ -91,6 +97,9 @@ jobs:
       title: ${{ steps.collect.outputs.title }}
       targets: ${{ steps.collect.outputs.targets }}
     steps:
+      - name: Fetch the retry script
+        run: curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/retry.sh" "$NCMAKE_RETRY"
+
       - name: Collect the commands
         id: collect
         env:
@@ -111,13 +120,19 @@ jobs:
             # here, so an old merge is not backported a second time. A push
             # without a pull request, such as the commit of a bot, finds none.
             # An empty answer is asked again a few times first, so a lookup
-            # that comes before the API knows the merge does not drop it.
+            # that comes before the API knows the merge does not drop it. A
+            # failed call is no empty answer: the retry script repeats it, and
+            # its last failure ends the job.
             merged="$RUNNER_TEMP/merged.json"
             for i in 1 2 3 4; do
-              gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
-                | jq -c --arg sha "$GITHUB_SHA" --arg base "$GITHUB_REF_NAME" \
-                  '[.[] | select(.merged_at != null and .merge_commit_sha == $sha and .base.ref == $base)] | first // empty' \
-                  > "$merged" && [ -s "$merged" ] && break
+              sh "$RUNNER_TEMP/retry.sh" gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+                > "$RUNNER_TEMP/pulls.json"
+              jq -c --arg sha "$GITHUB_SHA" --arg base "$GITHUB_REF_NAME" \
+                '[.[] | select(.merged_at != null and .merge_commit_sha == $sha and .base.ref == $base)] | first // empty' \
+                "$RUNNER_TEMP/pulls.json" > "$merged"
+              if [ -s "$merged" ]; then
+                break
+              fi
               if [ "$i" -lt 4 ]; then
                 sleep $((i * 5))
               fi
@@ -129,7 +144,11 @@ jobs:
             fi
             PR=$(jq -r '.number' "$merged")
             title=$(jq -r '.title' "$merged")
-            gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" | jq -s -c 'add // []' > "$comments"
+            # The pages go to a file first, so a call that fails for good ends
+            # the job instead of reading as no comment.
+            sh "$RUNNER_TEMP/retry.sh" gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
+              > "$RUNNER_TEMP/comment-pages.json"
+            jq -s -c 'add // []' "$RUNNER_TEMP/comment-pages.json" > "$comments"
           fi
 
           # Who may ask is the author association: without it any passer-by
@@ -156,10 +175,10 @@ jobs:
             | group_by(.branch) | map(last)' "$comments")
 
           react() {
-            gh api --method POST "repos/$GITHUB_REPOSITORY/issues/comments/$1/reactions" -f content="$2" > /dev/null
+            sh "$RUNNER_TEMP/retry.sh" gh api --method POST "repos/$GITHUB_REPOSITORY/issues/comments/$1/reactions" -f content="$2" > /dev/null
           }
           answer() {
-            gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -f body="$1" > /dev/null
+            sh "$RUNNER_TEMP/retry.sh" gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -f body="$1" > /dev/null
           }
 
           # "@ncmake-updater rebase" counts on a backport pull request of this
@@ -172,8 +191,11 @@ jobs:
           original=
           if [ "$GITHUB_EVENT_NAME" = issue_comment ] \
               && jq -e '.[0].body | contains("@ncmake-updater rebase")' "$comments" > /dev/null; then
-            read -r head base head_repo < <(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" \
+            # The answer is assigned first, so a call that fails for good ends
+            # the job instead of reading as another pull request.
+            pr=$(sh "$RUNNER_TEMP/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" \
               --jq '"\(.head.ref) \(.base.ref) \(.head.repo.full_name)"')
+            read -r head base head_repo <<< "$pr"
             rest=${head#ncmake/backport/}
             if [ "$head_repo" = "$GITHUB_REPOSITORY" ] && [ "$rest" != "$head" ] \
                 && [[ ${rest%%/*} =~ ^[0-9]+$ ]] && [ "${rest#*/}" = "$base" ]; then
@@ -197,7 +219,7 @@ jobs:
             # The backport of the original to this line runs again, as a new
             # "/backport to" on the original would.
             targets=$(jq -c --arg branch "$base" '[{branch: $branch, comment: .[0].id, user: .[0].user.login}]' "$comments")
-            title=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$original" --jq '.title')
+            title=$(sh "$RUNNER_TEMP/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$original" --jq '.title')
             PR=$original
           elif [ "$GITHUB_EVENT_NAME" = issue_comment ]; then
             id=$(jq -r '.[0].id' "$comments")
@@ -267,6 +289,9 @@ jobs:
       COMMENT_USER: ${{ matrix.user }}
       BACKPORT_BRANCH: ncmake/backport/${{ needs.collect.outputs.pr }}/${{ matrix.branch }}
     steps:
+      - name: Fetch the retry script
+        run: curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/retry.sh" "$NCMAKE_RETRY"
+
       - name: Create app token
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
@@ -284,9 +309,11 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           # matching-refs answers every branch the name is a prefix of, so only
-          # an exact match counts.
-          if ! gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/$TARGET" \
-              --jq '.[].ref' | grep -qxF "refs/heads/$TARGET"; then
+          # an exact match counts. The answer is assigned first, so a call that
+          # fails for good ends the step instead of reading as no branch.
+          refs=$(sh "$RUNNER_TEMP/retry.sh" gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/$TARGET" \
+            --jq '.[].ref')
+          if ! grep -qxF "refs/heads/$TARGET" <<< "$refs"; then
             echo "The branch \`$TARGET\` does not exist in this repository." > "$RUNNER_TEMP/backport-failure.md"
             exit 1
           fi
@@ -311,9 +338,12 @@ jobs:
           # The original commits, not the merge result: refs/pull/<n>/head keeps
           # them whichever way the pull request was merged. Merge commits are
           # left out, as the Nextcloud backport bot does.
-          git fetch --no-tags origin "+refs/pull/$PR/head:refs/remotes/origin/pull/$PR"
-          mapfile -t commits < <(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" \
-            --jq '.[] | select((.parents | length) <= 1) | .sha')
+          sh "$RUNNER_TEMP/retry.sh" git fetch --no-tags origin "+refs/pull/$PR/head:refs/remotes/origin/pull/$PR"
+          # The list goes to a file first, so a call that fails for good ends
+          # the step instead of reading as no commit.
+          sh "$RUNNER_TEMP/retry.sh" gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" \
+            --jq '.[] | select((.parents | length) <= 1) | .sha' > "$RUNNER_TEMP/commits.txt"
+          mapfile -t commits < "$RUNNER_TEMP/commits.txt"
           if [ "${#commits[@]}" -eq 0 ]; then
             echo "The pull request has no commits to backport." > "$RUNNER_TEMP/backport-failure.md"
             exit 1
@@ -321,6 +351,12 @@ jobs:
 
           if ! git cherry-pick --no-commit "${commits[@]}" > "$RUNNER_TEMP/cherry-pick.log" 2>&1; then
             cat "$RUNNER_TEMP/cherry-pick.log"
+            # A rebase finds the backport branch already there, and the branch
+            # rebuilt by hand has to replace it. Looked up before the answer is
+            # written, so a call that fails for good leaves no half-written
+            # answer; without --exit-code, a missing branch is an empty answer,
+            # not a failure the retry script would repeat.
+            remote=$(sh "$RUNNER_TEMP/retry.sh" git ls-remote origin "refs/heads/$BACKPORT_BRANCH")
             {
               echo "The change does not apply to \`$TARGET\` without conflicts."
               conflicts=$(git diff --name-only --diff-filter=U)
@@ -340,9 +376,7 @@ jobs:
               echo "git switch -c $BACKPORT_BRANCH origin/$TARGET"
               echo "git cherry-pick -x ${commits[*]}"
               echo "# resolve the conflicts, then git cherry-pick --continue"
-              # A rebase finds the backport branch already there, and the
-              # branch rebuilt by hand has to replace it.
-              if git ls-remote --exit-code origin "refs/heads/$BACKPORT_BRANCH" > /dev/null; then
+              if [ -n "$remote" ]; then
                 echo "git push --force origin $BACKPORT_BRANCH"
               else
                 echo "git push origin $BACKPORT_BRANCH"
@@ -411,32 +445,46 @@ jobs:
         run: |
           # Read now rather than from the event, so a label or an assignee set
           # between the command and the merge is carried as well.
-          gh api "repos/$GITHUB_REPOSITORY/issues/$PR" > "$RUNNER_TEMP/original.json"
+          sh "$RUNNER_TEMP/retry.sh" gh api "repos/$GITHUB_REPOSITORY/issues/$PR" > "$RUNNER_TEMP/original.json"
 
           # The label backport is created where the repository lacks it. The
           # jobs of the other target branches run at the same time and may
           # create it first, so a refused creation counts once the label exists.
-          if ! gh api "repos/$GITHUB_REPOSITORY/labels/backport" > /dev/null 2>&1; then
-            gh api --method POST "repos/$GITHUB_REPOSITORY/labels" \
-              -f name=backport -f color=c5def5 \
-              -f description="Backport of a change to a maintenance branch" > /dev/null \
-              || gh api "repos/$GITHUB_REPOSITORY/labels/backport" > /dev/null
+          # curl, not gh: to the retry script a 404 of curl means missing and a
+          # 422 is final, where a failed gh call may be a lost connection as
+          # well. The token goes to curl in a file only the job can read, so it
+          # does not show in the process list.
+          headers=$(mktemp)
+          trap 'rm -f "$headers"' EXIT
+          printf 'Authorization: Bearer %s\n' "$GH_TOKEN" > "$headers"
+          label="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/labels/backport"
+          found=$(sh "$RUNNER_TEMP/retry.sh" --missing-ok curl -fsSL -H @"$headers" "$label")
+          if [ -z "$found" ]; then
+            sh "$RUNNER_TEMP/retry.sh" curl -fsSL -X POST -H @"$headers" \
+              -d '{"name":"backport","color":"c5def5","description":"Backport of a change to a maintenance branch"}' \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/labels" > /dev/null \
+              || [ -n "$(sh "$RUNNER_TEMP/retry.sh" --missing-ok curl -fsSL -H @"$headers" "$label")" ]
           fi
 
+          # The bodies go from a file: the retry script cannot repeat a command
+          # that reads its input.
           jq '{labels: ([.labels[].name] + ["backport"] | unique)}' "$RUNNER_TEMP/original.json" \
-            | gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$BACKPORT_PR/labels" --input - > /dev/null
+            > "$RUNNER_TEMP/labels.json"
+          sh "$RUNNER_TEMP/retry.sh" gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$BACKPORT_PR/labels" \
+            --input "$RUNNER_TEMP/labels.json" > /dev/null
 
           jq --arg user "$COMMENT_USER" \
             '{assignees: ([.assignees[].login] | if length == 0 then [$user] else . end)}' \
-            "$RUNNER_TEMP/original.json" \
-            | gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$BACKPORT_PR/assignees" --input - > /dev/null
+            "$RUNNER_TEMP/original.json" > "$RUNNER_TEMP/assignees.json"
+          sh "$RUNNER_TEMP/retry.sh" gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$BACKPORT_PR/assignees" \
+            --input "$RUNNER_TEMP/assignees.json" > /dev/null
 
       - name: Report the backport as done
         if: steps.apply.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api --method POST "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID/reactions" \
+          sh "$RUNNER_TEMP/retry.sh" gh api --method POST "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID/reactions" \
             -f content=rocket > /dev/null
 
       - name: Report that nothing was to do
@@ -444,7 +492,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$ANSWER_PR/comments" \
+          sh "$RUNNER_TEMP/retry.sh" gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$ANSWER_PR/comments" \
             -f body="The change is already on \`$TARGET\`, so there is nothing to backport." > /dev/null
 
       # The failed steps leave their reason in backport-failure.md.
@@ -463,7 +511,7 @@ jobs:
               echo "See the run for the reason: $RUN_URL"
             fi
           } > "$RUNNER_TEMP/answer.md"
-          gh api --method POST "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID/reactions" \
+          sh "$RUNNER_TEMP/retry.sh" gh api --method POST "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID/reactions" \
             -f content=-1 > /dev/null || true
-          gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$ANSWER_PR/comments" \
+          sh "$RUNNER_TEMP/retry.sh" gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$ANSWER_PR/comments" \
             -F body=@"$RUNNER_TEMP/answer.md" > /dev/null
