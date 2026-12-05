@@ -34,6 +34,13 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  # Every download and every call of the jobs to GitHub runs through this script
+  # of ncmake, on its terms: RETRY_MAX tries, RETRY_PAUSE seconds apart. curl
+  # fetches the script on the same terms, 30 tries 10 seconds apart, whatever
+  # failed.
+  NCMAKE_RETRY: https://raw.githubusercontent.com/ernolf/ncmake/main/lib/retry.sh
+
 jobs:
   tarball:
     name: Build the tarball
@@ -60,6 +67,10 @@ jobs:
           # the tag. Age is the plainest sign that it may no longer be.
           echo "Tag \`${GITHUB_REF_NAME}\` was created ${created}, ${days} day(s) ago." >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Fetch the retry script
+        if: github.event_name == 'release'
+        run: curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/retry.sh" "$NCMAKE_RETRY"
+
       - name: Fetch the signature named in the tag
         if: github.event_name == 'release'
         run: |
@@ -72,10 +83,25 @@ jobs:
             echo "The tag names no signature and the app is not marked as signed." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          raw=$(curl -fsSL "https://api.github.com/gists/${id}" | python3 -c 'import json,sys;print(json.load(sys.stdin)["files"]["signature.json"]["raw_url"])')
-          curl -fsSL "${raw}" -o appinfo/signature.json
+          # The raw URL is served outside the API, whose limit of 60 anonymous
+          # requests an hour the hosted runners share per IP. It names the owner of
+          # the gist, the account gh is logged in as where make tag runs, which is
+          # mostly the owner of the repository. Under another owner it answers 404,
+          # and only then the step asks the API, which knows the owner.
+          sh "$RUNNER_TEMP/retry.sh" --missing-ok curl -fsSL "https://gist.githubusercontent.com/${GITHUB_REPOSITORY_OWNER}/${id}/raw/signature.json" -o appinfo/signature.json
+          if [ -s appinfo/signature.json ]; then
+            echo "SIGNED=1" >> "$GITHUB_ENV"
+            echo "Signature taken from gist \`${id}\` of ${GITHUB_REPOSITORY_OWNER}." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          rm -f appinfo/signature.json
+          # Assigned first, so a call that fails for good ends the step on its
+          # own error instead of on the parser's.
+          gist=$(sh "$RUNNER_TEMP/retry.sh" curl -fsSL "https://api.github.com/gists/${id}")
+          raw=$(printf '%s' "${gist}" | python3 -c 'import json,sys;print(json.load(sys.stdin)["files"]["signature.json"]["raw_url"])')
+          sh "$RUNNER_TEMP/retry.sh" curl -fsSL "${raw}" -o appinfo/signature.json
           echo "SIGNED=1" >> "$GITHUB_ENV"
-          echo "Signature taken from gist \`${id}\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "Signature taken from gist \`${id}\`, which ${GITHUB_REPOSITORY_OWNER} does not own, through the gists API." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build the release tarball
         # With a signature: integrity-check holds the staged tree against it - the
@@ -105,7 +131,12 @@ jobs:
           name: release-tarball
           path: dist
 
+      - name: Fetch the retry script
+        run: curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/retry.sh" "$NCMAKE_RETRY"
+
+      # --clobber replaces an asset that a try reported as failed uploaded after
+      # all, so the upload can run again.
       - name: Attach to release
-        run: gh release upload "${GITHUB_REF_NAME}" dist/*.tar.gz --clobber --repo "${GITHUB_REPOSITORY}"
+        run: sh "$RUNNER_TEMP/retry.sh" gh release upload "${GITHUB_REF_NAME}" dist/*.tar.gz --clobber --repo "${GITHUB_REPOSITORY}"
         env:
           GH_TOKEN: ${{ github.token }}

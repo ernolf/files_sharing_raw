@@ -1,15 +1,19 @@
 # SPDX-FileCopyrightText: 2026 [ernolf] Raphael Gradenwitz <raphael.gradenwitz@googlemail.com>
 # SPDX-License-Identifier: MIT
 #
-# ncmake dependency updater: every day, on every stable* maintenance line whose
-# workflows ncmake manages, runs make deps-audit FIX=1 of ncmake and opens a pull
-# request against the line when that changed a lock file.
+# ncmake dependency updater: every day, on the default branch and on every
+# stable* maintenance line whose workflows ncmake manages, runs make deps-audit
+# FIX=1 of ncmake and opens a pull request against the branch when that changed
+# a lock file.
 #
-# Dependabot opens security updates on the default branch only, and its version
-# updates of npm reach the direct dependencies only. A vulnerable package deeper
-# in the npm lock file of a maintenance line is therefore left to the
-# maintainer; lint-deps reports it every day, and this workflow updates it. The
-# default branch stays with Dependabot.
+# Dependabot opens a security update only for an advisory it raised an alert
+# for, on the default branch only, and its version updates of npm reach the
+# direct dependencies only. A vulnerable package deeper in the npm lock file is
+# therefore left to the maintainer on a maintenance line, and on the default
+# branch whenever the alert does not come; lint-deps reports it every day, and
+# this workflow updates it. Once the base of its pull request got the update
+# another way, through Dependabot or by hand, the next run closes the pull
+# request.
 #
 # make deps-audit FIX=1 updates each vulnerable package whose fixed release the
 # declared constraints allow, with the command its finding names, and audits
@@ -61,6 +65,10 @@ concurrency:
 
 env:
   NCMAKE_BOOTSTRAP: https://raw.githubusercontent.com/ernolf/ncmake/main/bootstrap/GNUmakefile
+  # Every call of the jobs to GitHub runs through this script of ncmake, on its
+  # terms: RETRY_MAX tries, RETRY_PAUSE seconds apart. curl fetches the script
+  # on the same terms, 30 tries 10 seconds apart, whatever failed.
+  NCMAKE_RETRY: https://raw.githubusercontent.com/ernolf/ncmake/main/lib/retry.sh
 
 jobs:
   branches:
@@ -85,6 +93,9 @@ jobs:
     outputs:
       matrix: ${{ steps.pick.outputs.matrix }}
     steps:
+      - name: Fetch the retry script
+        run: curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/retry.sh" "$NCMAKE_RETRY"
+
       - name: Pick the branches
         id: pick
         env:
@@ -96,23 +107,39 @@ jobs:
           bases=
           if [ "$EVENT" = issue_comment ]; then
             # The command rebuilds the pull request it is written on, and only
-            # one of this workflow, pushed to this repository.
-            read -r head base head_repo < <(gh api "repos/$REPO/pulls/$PR" \
+            # one of this workflow, pushed to this repository. The answer is
+            # assigned first, so a call that fails for good ends the step
+            # instead of reading as no pull request.
+            pr=$(sh "$RUNNER_TEMP/retry.sh" gh api "repos/$REPO/pulls/$PR" \
               --jq '"\(.head.ref) \(.base.ref) \(.head.repo.full_name)"')
+            read -r head base head_repo <<< "$pr"
             if [ "$head_repo" = "$REPO" ] && [ "$head" = "ncmake/deps/security-update-$base" ]; then
               bases=$base
             fi
           else
-            # Only the lines ncmake manages workflows on, as workflow-updater.yml
-            # and lint-deps.yml pick them.
-            for b in $(gh api --paginate "repos/$REPO/branches" --jq '.[].name | select(startswith("stable"))'); do
-              if gh api "repos/$REPO/contents/.github/workflows/.ncmake-workflows.json?ref=$b" --silent 2>/dev/null; then
+            # The default branch runs this workflow, so ncmake manages its
+            # workflows.
+            bases=$(sh "$RUNNER_TEMP/retry.sh" gh api "repos/$REPO" --jq .default_branch)
+            # Besides it only the lines ncmake manages workflows on, as
+            # workflow-updater.yml and lint-deps.yml pick them.
+            branches=$(sh "$RUNNER_TEMP/retry.sh" gh api --paginate "repos/$REPO/branches" --jq '.[].name | select(startswith("stable"))')
+            # gh fails the same way on a missing lock file as on a lost
+            # connection; curl's 404 is an answer to the retry script. The
+            # token goes to curl in a file only the job can read, so it does
+            # not show in the process list.
+            headers=$(mktemp)
+            trap 'rm -f "$headers"' EXIT
+            printf 'Authorization: Bearer %s\n' "$GH_TOKEN" > "$headers"
+            for b in $branches; do
+              lock=$(sh "$RUNNER_TEMP/retry.sh" --missing-ok curl -fsSL -H @"$headers" \
+                "$GITHUB_API_URL/repos/$REPO/contents/.github/workflows/.ncmake-workflows.json?ref=$b")
+              if [ -n "$lock" ]; then
                 bases=$(printf '%s\n%s' "$bases" "$b")
               fi
             done
           fi
           matrix=$(printf '%s\n' "$bases" | jq -Rsc \
-            'split("\n") | map(select(length > 0)) | map({base: ., branch: ("ncmake/deps/security-update-" + .)})')
+            'split("\n") | map(select(length > 0)) | unique | map({base: ., branch: ("ncmake/deps/security-update-" + .)})')
           printf 'Branches to update:\n%s\n' "$bases"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
@@ -121,14 +148,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api --method POST \
+          sh "$RUNNER_TEMP/retry.sh" gh api --method POST \
             "repos/${{ github.repository }}/issues/comments/${{ github.event.comment.id }}/reactions" \
             -f content=eyes
 
   update:
     needs: branches
-    # A repository without stable* line, or a command on another pull request,
-    # picks no branch.
+    # A command on another pull request picks no branch.
     if: needs.branches.outputs.matrix != '[]'
     name: update (${{ matrix.base }})
     runs-on: ubuntu-latest
@@ -167,7 +193,9 @@ jobs:
           # so often.
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ncmake-bootstrap.mk" "$NCMAKE_BOOTSTRAP"
+          # curl's own retry, on the terms of the retry script of ncmake, which
+          # is not there yet: 30 tries, 10 seconds apart, whatever failed.
+          curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/ncmake-bootstrap.mk" "$NCMAKE_BOOTSTRAP"
           make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory dev-init
 
       - name: Run make deps-audit FIX=1
@@ -186,9 +214,13 @@ jobs:
             exit 1
           fi
           # create-pull-request stages add-paths with one git add, which stages
-          # nothing when a path does not exist, so only the changed files are
-          # named.
-          paths=$(git diff --name-only | grep -E '(^|/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|composer\.json|composer\.lock)$' | paste -sd, -)
+          # nothing when a path does not exist, so the tracked manifest and
+          # lock files are named, changed or not: without a change left the
+          # pull request of an earlier run is closed. Those of a committed
+          # vendor/ stay out, composer update rewrites them.
+          manifests='(^|/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|composer\.json|composer\.lock)$'
+          paths=$(git ls-files | grep -E "$manifests" | grep -vE '(^|/)(vendor|node_modules)/' | paste -sd, -)
+          changed=$(git diff --name-only | grep -E "$manifests" | grep -vE '(^|/)(vendor|node_modules)/' | paste -sd, -)
           echo "paths=$paths" >> "$GITHUB_OUTPUT"
           body="$RUNNER_TEMP/body.md"
           {
@@ -213,7 +245,7 @@ jobs:
             echo
             echo '- `@ncmake-updater rebase` rebuilds this branch on top of the current base'
           } > "$body"
-          if test -n "$paths"; then cat "$body" >> "$GITHUB_STEP_SUMMARY"; else echo 'Nothing to update.' | tee -a "$GITHUB_STEP_SUMMARY"; fi
+          if test -n "$changed"; then cat "$body" >> "$GITHUB_STEP_SUMMARY"; else echo 'Nothing to update.' | tee -a "$GITHUB_STEP_SUMMARY"; fi
 
       - name: Open pull request
         if: steps.fix.outputs.paths != ''
@@ -230,12 +262,16 @@ jobs:
           commit-message: 'build(deps): update vulnerable dependencies'
           body-path: ${{ runner.temp }}/body.md
 
+      - name: Fetch the retry script
+        if: github.event_name == 'issue_comment'
+        run: curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/retry.sh" "$NCMAKE_RETRY"
+
       - name: Report the command as done
         if: github.event_name == 'issue_comment'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api --method POST \
+          sh "$RUNNER_TEMP/retry.sh" gh api --method POST \
             "repos/${{ github.repository }}/issues/comments/${{ github.event.comment.id }}/reactions" \
             -f content=rocket
 
@@ -259,16 +295,28 @@ jobs:
           permission-contents: write # delete the branch
           permission-metadata: read
 
+      - name: Fetch the retry script
+        run: curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/retry.sh" "$NCMAKE_RETRY"
+
       - name: Delete the merged updater branch if it is still there
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
-          ref="repos/${{ github.repository }}/git/refs/heads/$HEAD_REF"
           # The setting "Automatically delete head branches" may have removed it
-          # already; a redundant run is a quiet no-op.
-          if gh api "$ref" >/dev/null 2>&1; then
-            gh api --method DELETE "$ref" \
+          # already; a redundant run is a quiet no-op. curl, not gh: to the
+          # retry script a 404 of curl means gone and a 422 is final, where a
+          # failed gh call may be a lost connection as well. The token goes to
+          # curl in a file only the job can read, so it does not show in the
+          # process list.
+          headers=$(mktemp)
+          trap 'rm -f "$headers"' EXIT
+          printf 'Authorization: Bearer %s\n' "$GH_TOKEN" > "$headers"
+          found=$(sh "$RUNNER_TEMP/retry.sh" --missing-ok curl -fsSL -H @"$headers" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/git/ref/heads/$HEAD_REF")
+          if [ -n "$found" ]; then
+            sh "$RUNNER_TEMP/retry.sh" curl -fsSL -X DELETE -H @"$headers" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/git/refs/heads/$HEAD_REF" \
               || echo "Branch was removed concurrently; nothing to do."
           else
             echo "Branch already deleted; nothing to do."
