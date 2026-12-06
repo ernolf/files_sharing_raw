@@ -15,16 +15,19 @@
 # another way, through Dependabot or by hand, the next run closes the pull
 # request.
 #
-# make deps-audit FIX=1 updates each vulnerable package whose fixed release the
-# declared constraints allow, with the command its finding names, and audits
-# again. One whose fix a constraint excludes needs a wider constraint, which is
-# a decision of the maintainer, and stays. The pull request carries the changed
-# package.json, lock files and composer.json; a vendor/ the repository commits
-# is not part of it, make build refreshes it from composer.lock.
+# make deps-audit FIX=1 updates each vulnerable package as far as the declared
+# constraints allow, with the command its finding names. A package further up
+# whose constraint keeps the fix out is updated with it to a release that lets
+# the fix in, and for npm an override in package.json moves the package within
+# its major below such a holder; the audit repeats until a round has nothing
+# new. What only a wider constraint or a new major lets in is a decision of the
+# maintainer and stays. The pull request carries the changed package.json, lock
+# files and composer.json; a vendor/ the repository commits is not part of it,
+# make build refreshes it from composer.lock.
 #
 # The log and the pull request of a public repository are public, so they name
-# the package, the locked version and the fixed version, never the advisory
-# text; make deps-audit shows that. The report of the audit stays out of the log.
+# the packages, their versions and the overrides, never the advisory text; make
+# deps-audit shows that. The report of the audit stays out of the log.
 #
 # A comment of "@ncmake-updater rebase" on a pull request of this workflow
 # re-runs the update of its line, which rebuilds the branch on the current base
@@ -222,21 +225,65 @@ jobs:
           paths=$(git ls-files | grep -E "$manifests" | grep -vE '(^|/)(vendor|node_modules)/' | paste -sd, -)
           changed=$(git diff --name-only | grep -E "$manifests" | grep -vE '(^|/)(vendor|node_modules)/' | paste -sd, -)
           echo "paths=$paths" >> "$GITHUB_OUTPUT"
+          # The three reports gather the plans of every round, so a package
+          # comes once per locked version, and again from the release an
+          # earlier round took it to; each row follows a locked version through
+          # the rounds. What is left comes from the audit after the last round.
           body="$RUNNER_TEMP/body.md"
           {
             echo 'Automated by the ncmake dependency updater.'
             echo
-            echo '`make deps-audit FIX=1` updated the dependencies with a published vulnerability whose fixed release the declared constraints allow:'
-            echo
-            echo '| Package | Manager | Locked | Fixed in | After the update |'
-            echo '| --- | --- | --- | --- | --- |'
-            while read -r manager package version fixed; do
-              left=$(jq -r --arg p "$package" '[.findings[] | select(.security == true and .package == $p) | .version] | unique | join(", ")' "$json")
-              state=fixed
-              test -z "$left" || state="still vulnerable: $left"
-              echo "| \`$package\` | $manager | $version | $fixed | $state |"
-            done < build/reports/deps-audit-fix.txt
-            echo
+            jq -r \
+              --rawfile fix build/reports/deps-audit-fix.txt \
+              --rawfile holders build/reports/deps-audit-holders.txt \
+              --rawfile overrides build/reports/deps-audit-overrides.txt '
+              def rows($s): $s | split("\n") | map(select(length > 0) | split(" "));
+              # The plans call yarn 2 and newer yarn-berry, the findings yarn.
+              def manager: if . == "yarn-berry" then "yarn" else . end;
+              def vkey: split(".") | map(tonumber? // .);
+              def uniq: reduce .[] as $x ([]; if any(.[]; . == $x) then . else . + [$x] end);
+              def chains($pairs; $seen):
+                . as $v
+                | [$pairs[] | select(.[0] == $v) | .[1] | select(. as $t | any($seen[]; . == $t) | not)] as $next
+                | if $next == [] then [$v] else $next[] | chains($pairs; $seen + [.]) | [$v] + . end;
+              # Locked version and target of each plan line; a chain starts
+              # at a version no other line took the package to.
+              def updates:
+                (map([.[2], .[3]]) | uniq) as $pairs
+                | (($pairs | map(.[0])) - ($pairs | map(.[1])) | uniq) as $starts
+                | (if $starts == [] then $pairs | map(.[0]) | uniq else $starts end)
+                | map(chains($pairs; [.]) | join(" → ")) | join(", ");
+              . as $report
+              | (rows($fix) | map(.[0] |= manager) | group_by([.[0], .[1]])) as $packages
+              | (rows($holders) | map(.[0] |= manager) | group_by([.[0], .[1]])) as $lifted
+              | rows($overrides) as $set
+              | if $packages != [] then
+                  "`make deps-audit FIX=1` updated the dependencies with a published vulnerability. Each arrow leads to the release an update aimed at, the fix or the part of it the constraints let in; the package manager may take a newer release within them. The last column names the versions still locked with an advisory, also where a version locked in several places stayed in some of them.",
+                  "",
+                  "| Package | Manager | Locked → updated | After the update |",
+                  "| --- | --- | --- | --- |",
+                  ($packages[] | .[0][0] as $m | .[0][1] as $p
+                    | ([$report.findings[] | select(.security == true and .manager == $m and .package == $p) | .version] | unique | sort_by(vkey)) as $left
+                    | "| `\($p)` | \($m) | \(updates) | \(if $left == [] then "fixed" else "still vulnerable: \($left | join(", "))" end) |"),
+                  ""
+                else empty end,
+                if $lifted != [] then
+                  "Updated with them, since a newer release of these packages further up lets the fix in:",
+                  "",
+                  "| Package | Manager | Locked → updated | For |",
+                  "| --- | --- | --- | --- |",
+                  ($lifted[] | "| `\(.[0][1])` | \(.[0][0]) | \(updates) | \(map(.[4]) | uniq | map("`\(.)`") | join(", ")) |"),
+                  ""
+                else empty end,
+                if $set != [] then
+                  "The `overrides` of `package.json`:",
+                  "",
+                  ($set[] | if .[0] == "set"
+                    then "- added `\"\(.[1])\": { \"\(.[2])\": \"\(.[3])\" }`"
+                    else "- removed `\(.[1])`, which no package in the lock file matches any more" end),
+                  ""
+                else empty end
+            ' "$json"
             echo '`make deps-audit` shows the advisories. Review the diff and merge.'
             echo
             echo '---'
