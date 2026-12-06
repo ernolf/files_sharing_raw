@@ -145,8 +145,8 @@
     "source": "nextcloud"
   },
   "workflow-updater.yml": {
-    "hash": "1c15731b998a5595779e76596546326543ccc9e9d549f1097513284c0fcae8a5",
-    "sha": "1776813904581e87d486eca748ebc5f13f6e91de",
+    "hash": "6151b05c1f7c17431353afc15a984a5ccae7c7150bac510dc087ebe7dcf8567e",
+    "sha": "43597ad5a4ff1d3521eda857e89b976e72f36610",
     "source": "ncmake"
   }
 }
