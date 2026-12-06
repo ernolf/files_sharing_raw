@@ -15,8 +15,8 @@
     "source": "ncmake"
   },
   "deps-updater.yml": {
-    "hash": "4e85aef8ba4f8f225be9e4827f96fe9b9e8770f87f10cef7b880597d718030c0",
-    "sha": "607559052f9b5b14f5774a49bb6fa67fbec0814e",
+    "hash": "6cba7675a4bb94266ab26c8391500355cd2f2fb91d602e3251c8ea69753513ca",
+    "sha": "0ae9d25b10db5b625cb024eecc67c07dbdd9783e",
     "source": "ncmake"
   },
   "lint-actions-security.yml": {
