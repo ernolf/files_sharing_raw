@@ -60,18 +60,19 @@ class RawShareRegistry {
 	}
 
 	public function isRawOnly(int $shareId): bool {
-		$e = $this->mapper->findByShareIdOrNull($shareId);
-		if ($e === null) {
-			return false;
-		}
-		return $e->isEnabled() && $e->isRawOnly();
+		$e = $this->getMeta($shareId);
+		return $e !== null && $e->isRawOnly();
 	}
 
 	public function enable(int $shareId, ?string $csp, bool $rawOnly = false): RawShare {
 		unset($this->metaByShareId[$shareId]);
 		$now = $this->time->getTime();
 		$csp = $this->normalizeCsp($csp);
-		return $this->mapper->upsert($shareId, true, $csp, $now, $rawOnly);
+		$e = $this->mapper->upsert($shareId, true, $csp, $now, $rawOnly);
+		// upsert() returns the row as stored, so the API response that follows
+		// does not read it again.
+		$this->metaByShareId[$shareId] = $e->isEnabled() ? $e : null;
+		return $e;
 	}
 
 	public function disable(int $shareId): void {
