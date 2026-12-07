@@ -14,6 +14,11 @@
     "sha": "d975d25ec6aa3df0fe6337abd8c6ce887b17c86c",
     "source": "ncmake"
   },
+  "dependabot-ignores.yml": {
+    "hash": "e2fe780045ce23178c740990b84d9774b9e7506766728a0e8412bd441d11ab80",
+    "sha": "e4bf79bcc976d83247298edd37ed2c8161b99b34",
+    "source": "ncmake"
+  },
   "deps-updater.yml": {
     "hash": "6cba7675a4bb94266ab26c8391500355cd2f2fb91d602e3251c8ea69753513ca",
     "sha": "0ae9d25b10db5b625cb024eecc67c07dbdd9783e",
