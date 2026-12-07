@@ -1,0 +1,590 @@
+# SPDX-FileCopyrightText: 2026 [ernolf] Raphael Gradenwitz <raphael.gradenwitz@googlemail.com>
+# SPDX-License-Identifier: MIT
+#
+# ncmake Dependabot ignores: every day, on the default branch, keeps an ignore
+# entry in .github/dependabot.yml for each npm dependency whose latest release
+# a package naming it as a peer does not allow yet, and removes the entry once
+# the peers allow it.
+#
+# npm 7 and newer stop npm ci with ERESOLVE when a package of the lock file
+# names a peer dependency in a range the installed version is outside of. A
+# Dependabot version update to such a release fails, and with groups the whole
+# group fails with it, the updates that would work as well. A "@dependabot
+# ignore" comment holds the release back, but Dependabot stores it apart from
+# the configuration, where no workflow reads it, so it stays until someone
+# lifts it by hand.
+#
+# For every dependency in package.json of a directory that an npm entry without
+# target-branch names, the workflow takes the latest dist-tag on the npm
+# registry. Each package of the lock file that names the dependency as a peer
+# in a range that leaves this release out is looked up as well: a release of it
+# from the locked one to its latest dist-tag may allow it, and the update can
+# take that along. Where none does, the entry ignores every release from the
+# first one above the newest release these peers allow, ">= 18.0.0" for
+# example, so a release within the allowed range still comes. Once the peers
+# allow the latest dist-tag, the entry goes.
+#
+# Only package-lock.json and npm-shrinkwrap.json are read, the registry is
+# registry.npmjs.org, and a dependency the lock file resolves from elsewhere is
+# left out. The entries the workflow writes carry the comment "# ncmake: until
+# its peers allow it" on the line above. It changes and removes those only, and
+# a dependency that an entry without the comment names, an ignore of the
+# maintainer, it leaves alone.
+#
+# The changes go into a pull request from ncmake/deps/dependabot-ignores that
+# names each dependency with the packages holding it back. A run that finds
+# nothing to change any more closes the pull request again.
+#
+# Authentication is the GitHub App of the workflow updater (Contents and Pull
+# requests: write), minted per run as a short-lived token, which pushes the
+# branch with verified, signed commits and whose pull request runs the gates.
+# Its credentials are the NCMAKE_UPDATER_CLIENT_ID and
+# NCMAKE_UPDATER_PRIVATE_KEY secrets. See
+# https://github.com/ernolf/ncmake/wiki/GitHub-App.
+
+name: ncmake Dependabot ignores
+
+on:
+  schedule:
+    # Daily at 06:15 UTC. GitHub starts scheduled runs on a best-effort basis,
+    # often hours late.
+    - cron: '15 6 * * *'
+  workflow_dispatch:
+  # React to a merge so the cleanup job can remove the workflow's own branch.
+  # This fires for every closed pull request in the repository; the cleanup job
+  # filters down to a merged ncmake/deps/dependabot-ignores.
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ncmake-dependabot-ignores
+  cancel-in-progress: false
+
+env:
+  # Every network call of the jobs runs through this script of ncmake, on its
+  # terms: RETRY_MAX tries, RETRY_PAUSE seconds apart. curl fetches the script
+  # on the same terms, 30 tries 10 seconds apart, whatever failed.
+  NCMAKE_RETRY: https://raw.githubusercontent.com/ernolf/ncmake/main/lib/retry.sh
+
+jobs:
+  ignores:
+    # The npm entries without target-branch serve the default branch, so a
+    # run started on another branch would read the wrong package files.
+    if: >-
+      github.event_name == 'schedule'
+      || (
+        github.event_name == 'workflow_dispatch'
+        && github.ref_name == github.event.repository.default_branch
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create app token
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ secrets.NCMAKE_UPDATER_CLIENT_ID }}
+          private-key: ${{ secrets.NCMAKE_UPDATER_PRIVATE_KEY }}
+          # Without these the token carries every permission of the app.
+          permission-contents: write # push the branch
+          permission-pull-requests: write # open the pull request
+          permission-metadata: read
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch the retry script
+        run: curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/retry.sh" "$NCMAKE_RETRY"
+
+      - name: Follow the peer ranges
+        id: ignores
+        shell: python
+        run: |
+          import glob
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          RETRY = os.path.join(os.environ['RUNNER_TEMP'], 'retry.sh')
+          REGISTRY = 'https://registry.npmjs.org/'
+          MARK = '# ncmake: until its peers allow it'
+          OPS = r'(<=|>=|~>|<|>|=|~|\^)'
+
+
+          def fetch(args):
+              # Only for network calls that may run twice: the retry script of
+              # ncmake repeats a failed one and names every failed try itself.
+              p = subprocess.run(['sh', RETRY] + args, stdout=subprocess.PIPE, text=True, encoding='utf-8')
+              if p.returncode != 0:
+                  sys.exit(p.returncode)
+              return p.stdout
+
+
+          docs = {}
+
+
+          def registry(name):
+              # The abbreviated document npm install reads: every release with
+              # its peerDependencies, without the readme. A package the registry
+              # does not know answers 404, which the retry script turns into an
+              # empty answer.
+              if name not in docs:
+                  out = fetch(['--missing-ok', 'curl', '-fsSL', '-H', 'Accept: application/vnd.npm.install-v1+json',
+                               REGISTRY + name.replace('/', '%2f')])
+                  docs[name] = json.loads(out) if out.strip() else None
+              return docs[name]
+
+
+          # A release is (major, minor, patch, 1). A comparator of a range may
+          # name a pre-release, (major, minor, patch, 0), which sorts below the
+          # final release; only final releases are compared, so the order of
+          # pre-releases among themselves never matters.
+          def release(v):
+              m = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)', v or '')
+              return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 1) if m else None
+
+
+          def text(v):
+              return '%d.%d.%d' % v[:3]
+
+
+          def latest(doc):
+              return release((doc or {}).get('dist-tags', {}).get('latest'))
+
+
+          def comparators(op, s):
+              # The bounds node-semver turns one comparator into; a partial
+              # version such as 1.2 or 1.x leaves the rest open.
+              m = re.fullmatch(r'v?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?', s)
+              if not m:
+                  raise ValueError(s)
+              nums = []
+              for g in m.groups()[:3]:
+                  if g is None or not g.isdigit():
+                      break
+                  nums.append(int(g))
+              if not nums:
+                  return [('<', (0, 0, 0, 0))] if op in ('<', '>') else []
+              n = len(nums)
+              a, b, c = (nums + [0, 0])[:3]
+              point = (a, b, c, 0 if m.group(4) else 1) if n == 3 else None
+              low = point or (a, b, 0, 0)
+              up = (a + 1, 0, 0, 0) if n == 1 else (a, b + 1, 0, 0)
+              if op == '^':
+                  if n == 1 or a:
+                      return [('>=', low), ('<', (a + 1, 0, 0, 0))]
+                  if n == 2 or b:
+                      return [('>=', low), ('<', (0, b + 1, 0, 0))]
+                  return [('>=', low), ('<', (0, 0, c + 1, 0))]
+              if op in ('~', '~>'):
+                  return [('>=', low), ('<', up)]
+              if op == '>':
+                  return [('>', point)] if point else [('>=', up)]
+              if op == '>=':
+                  return [('>=', low)]
+              if op == '<':
+                  return [('<', low)]
+              if op == '<=':
+                  return [('<=', point)] if point else [('<', up)]
+              return [('>=', point), ('<=', point)] if point else [('>=', low), ('<', up)]
+
+
+          def allows(rng, v):
+              for alt in rng.split('||'):
+                  hyphen = re.fullmatch(r'\s*(\S+)\s+-\s+(\S+)\s*', alt)
+                  if hyphen:
+                      bounds = comparators('>=', hyphen.group(1)) + comparators('<=', hyphen.group(2))
+                  else:
+                      bounds = []
+                      for tok in re.sub(OPS + r'\s+', r'\1', alt).split():
+                          t = re.fullmatch(OPS + r'?(.*)', tok)
+                          bounds += comparators(t.group(1) or '', t.group(2))
+                  if all({'<': v < x, '<=': v <= x, '>': v > x, '>=': v >= x}[op] for op, x in bounds):
+                      return True
+              return False
+
+
+          warned = set()
+
+
+          def permits(rng, v, who):
+              try:
+                  return allows(rng, v)
+              except ValueError:
+                  if (who, rng) not in warned:
+                      warned.add((who, rng))
+                      print('%s: the peer range "%s" is not a semver range; taken as allowing.' % (who, rng))
+                  return True
+
+
+          def held_back(directory):
+              # {dependency: (first release to hold back, latest release,
+              # [(peer, its oldest locked release, its latest release, its
+              # ranges)])} for one directory of an entry, which may be a glob.
+              found, seen = {}, set()
+              for d in sorted(glob.glob(os.path.join('.', directory.strip('/')), recursive=True)):
+                  if not os.path.isfile(os.path.join(d, 'package.json')):
+                      continue
+                  lock = next((os.path.join(d, n) for n in ('npm-shrinkwrap.json', 'package-lock.json')
+                               if os.path.isfile(os.path.join(d, n))), None)
+                  if lock is None:
+                      print('%s: no package-lock.json; the lock files of pnpm and yarn are not read.' % d)
+                      continue
+                  with open(os.path.join(d, 'package.json'), encoding='utf-8') as f:
+                      manifest = json.load(f)
+                  with open(lock, encoding='utf-8') as f:
+                      packages = json.load(f).get('packages')
+                  if not packages:
+                      print('%s: lockfileVersion 1 records no peer dependencies.' % lock)
+                      continue
+                  direct = set()
+                  for field in ('dependencies', 'devDependencies', 'optionalDependencies'):
+                      direct.update(manifest.get(field) or {})
+                  seen |= direct
+                  holders = {}
+                  for path, meta in packages.items():
+                      if not path or meta.get('link'):
+                          continue
+                      name = meta.get('name') or path.rsplit('node_modules/', 1)[-1]
+                      for dep, rng in (meta.get('peerDependencies') or {}).items():
+                          holders.setdefault(dep, {}).setdefault(name, []).append((release(meta.get('version')), rng))
+                  for dep in sorted(direct & set(holders)):
+                      if not packages.get('node_modules/' + dep, {}).get('resolved', REGISTRY).startswith(REGISTRY):
+                          continue
+                      doc = registry(dep)
+                      top = latest(doc)
+                      if not top:
+                          continue
+                      held = []
+                      for holder, locked in sorted(holders[dep].items()):
+                          if all(permits(r, top, holder) for _, r in locked):
+                              continue
+                          hdoc = registry(holder)
+                          hnew = latest(hdoc)
+                          if not hnew:
+                              continue
+                          # The peer ranges an update of the holder can reach:
+                          # those of the lock and of each release after the
+                          # oldest locked one up to the latest dist-tag. A
+                          # release that names no such peer allows every one.
+                          low = min((v for v, _ in locked if v), default=hnew)
+                          reach = []
+                          for k, m in (hdoc.get('versions') or {}).items():
+                              v = release(k)
+                              if v and low < v <= hnew:
+                                  reach.append((v, (m.get('peerDependencies') or {}).get(dep)))
+                          if any(r is None or permits(r, top, holder) for _, r in reach):
+                              continue
+                          ranges = []
+                          for r in [r for _, r in locked] + [r for _, r in sorted(reach)]:
+                              if r not in ranges:
+                                  ranges.append(r)
+                          held.append((holder, low, hnew, tuple(ranges)))
+                      if not held:
+                          continue
+                      releases = sorted(v for v in map(release, doc.get('versions') or {}) if v and v <= top)
+                      allowed = [v for v in releases if all(any(permits(r, v, h) for r in rs) for h, _, _, rs in held)]
+                      if not allowed:
+                          print('%s: no release of %s up to %s fits all its peers; its entry stays as it is.' % (d, dep, text(top)))
+                          found[dep] = None
+                          continue
+                      first = next(v for v in releases if v > allowed[-1])
+                      if dep in found and found[dep]:
+                          first = min(first, found[dep][0])
+                          held = found[dep][2] + [h for h in held if h not in found[dep][2]]
+                      found[dep] = (first, top, held)
+              return found, seen
+
+
+          out = os.environ['GITHUB_OUTPUT']
+          body = os.path.join(os.environ['RUNNER_TEMP'], 'body.md')
+          summary = os.environ['GITHUB_STEP_SUMMARY']
+          config = next((p for p in ('.github/dependabot.yml', '.github/dependabot.yaml') if os.path.isfile(p)), None)
+          if config is None:
+              print('No .github/dependabot.yml; nothing to do.')
+              sys.exit(0)
+          with open(out, 'a', encoding='utf-8') as f:
+              f.write('config=%s\n' % config)
+
+          with open(config, encoding='utf-8', newline='') as f:
+              lines = f.read().splitlines(keepends=True)
+          nl = '\r\n' if lines and lines[0].endswith('\r\n') else '\n'
+          if lines and not lines[-1].endswith('\n'):
+              lines[-1] += nl
+
+
+          def indent(s):
+              return len(s) - len(s.lstrip(' '))
+
+
+          def empty(s):
+              return not s.strip() or s.lstrip().startswith('#')
+
+
+          # Each entry spans from its "- " line to its last line that is
+          # neither blank nor only a comment, as make workflows-install of
+          # ncmake reads the file.
+          start = next((i for i, s in enumerate(lines) if re.match(r'updates:\s*(#.*)?$', s.rstrip())), len(lines))
+          entries, col = [], None
+          for i in range(start + 1, len(lines)):
+              s = lines[i]
+              if empty(s):
+                  continue
+              item = re.match(r'( *)-( |$)', s.rstrip('\r\n'))
+              if col is None:
+                  if not item:
+                      break
+                  col = len(item.group(1))
+              if indent(s) < col or (indent(s) == col and not item):
+                  break
+              if indent(s) == col:
+                  entries.append([i, i + 1])
+              else:
+                  entries[-1][1] = i + 1
+
+
+          def keys(block):
+              head = re.match(r' *- +', block[0])
+              kcol = len(head.group(0)) if head and block[0].strip() != '-' else indent(block[1])
+              found = {}
+              for n, s in enumerate(block):
+                  t = ' ' * kcol + s[kcol:] if n == 0 else s
+                  m = re.match(r' {%d}([A-Za-z][\w-]*):(.*)' % kcol, t.rstrip('\r\n'))
+                  if m:
+                      end = n + 1
+                      while end < len(block) and (empty(block[end]) or indent(block[end]) > kcol):
+                          end += 1
+                      while end > n + 1 and empty(block[end - 1]):
+                          end -= 1
+                      value = re.sub(r'\s+#.*', '', m.group(2)).strip().strip('\'"')
+                      found[m.group(1)] = (n, end, value)
+              return kcol, found
+
+
+          def directories(block, k):
+              if 'directory' in k:
+                  return [k['directory'][2]]
+              if 'directories' not in k:
+                  return []
+              a, b, value = k['directories']
+              if value:
+                  return [s.strip().strip('\'"') for s in value.strip('[]').split(',') if s.strip()]
+              return [re.sub(r'\s+#.*', '', s).strip().lstrip('-').strip().strip('\'"') for s in block[a + 1:b] if not empty(s)]
+
+
+          def items(block, a, b):
+              # (start, end, dependency) of each item of the ignore list in
+              # block[a:b]; an item ends at its last line that is neither blank
+              # nor only a comment, so a marker belongs to the item below it.
+              spans, icol = [], None
+              for i in range(a, b):
+                  if empty(block[i]):
+                      continue
+                  m = re.match(r'( *)-( |$)', block[i].rstrip('\r\n'))
+                  if icol is None and m:
+                      icol = len(m.group(1))
+                  if m and len(m.group(1)) == icol:
+                      spans.append([i, i + 1])
+                  elif spans:
+                      spans[-1][1] = i + 1
+              result = []
+              for s, e in spans:
+                  name = re.search(r'dependency-name:\s*["\']?([^"\'\s#]+)', ''.join(block[s:e]))
+                  result.append((s, e, name.group(1) if name else None))
+              return icol, result
+
+
+          def render(ii, dep, first):
+              return [ii + MARK + nl, ii + '- dependency-name: "%s"' % dep + nl,
+                      ii + '  versions: [">= %s"]' % text(first) + nl]
+
+
+          def edit(block, want, seen, where):
+              kcol, k = keys(block)
+              ig = k.get('ignore')
+              if ig and ig[2]:
+                  print('%s: the ignore list is written inline; left alone.' % where)
+                  return block, []
+              a, b = (ig[0] + 1, ig[1]) if ig else (len(block), len(block))
+              icol, spans = items(block, a, b)
+              ii = ' ' * (kcol + 2 if icol is None else icol)
+
+              def marked(s):
+                  return block[s - 1].strip() == MARK
+
+              own = {n for s, e, n in spans if not marked(s)}
+              ops, changes, kept = [], [], set()
+              for s, e, n in spans:
+                  if not marked(s):
+                      continue
+                  old = re.search(r'>=\s*(\d+\.\d+\.\d+)', ''.join(block[s:e]))
+                  old = release(old.group(1)) if old else None
+                  if n in want and want[n] is None and n not in kept:
+                      kept.add(n)
+                  elif n in want and n not in own and n not in kept:
+                      kept.add(n)
+                      first, top, held = want[n]
+                      if old != first:
+                          ops.append((s - 1, e, render(ii, n, first)))
+                          changes.append(('change', n, where, old, first, top, held))
+                  else:
+                      ops.append((s - 1, e, []))
+                      if n not in kept:
+                          changes.append(('remove', n, where, old, n in seen))
+              add = [n for n in sorted(want) if want[n] and n not in own and n not in kept]
+              for n in sorted(set(want) & own):
+                  print('%s: %s has an ignore entry of its own; left alone.' % (where, n))
+              new = []
+              for n in add:
+                  first, top, held = want[n]
+                  new += render(ii, n, first)
+                  changes.append(('add', n, where, None, first, top, held))
+              left = len([1 for s, e, n in spans if not marked(s)]) + len(kept) + len(add)
+              if ig and not left:
+                  ops = [(ig[0], ig[1], [])]
+              elif new:
+                  ops.append((b, b, new if ig else [' ' * kcol + 'ignore:' + nl] + new))
+              result = list(block)
+              for s, e, repl in sorted(ops, key=lambda o: o[0], reverse=True):
+                  result[s:e] = repl
+              return result, changes
+
+
+          changes = []
+          result = list(lines)
+          for a, b in reversed(entries):
+              block = lines[a:b]
+              kcol, k = keys(block)
+              eco = k.get('package-ecosystem', (0, 0, ''))[2]
+              if eco != 'npm' or 'target-branch' in k:
+                  continue
+              dirs = directories(block, k)
+              where = 'npm, %s' % ', '.join('`%s`' % d for d in dirs)
+              want, seen = {}, set()
+              for d in dirs:
+                  found, names = held_back(d)
+                  seen |= names
+                  for dep, v in found.items():
+                      if dep in want and (want[dep] is None or v is None):
+                          want[dep] = None
+                      elif dep in want:
+                          want[dep] = (min(want[dep][0], v[0]), v[1], want[dep][2] + [h for h in v[2] if h not in want[dep][2]])
+                      else:
+                          want[dep] = v
+              block, done = edit(block, want, seen, where)
+              result[a:b] = block
+              changes = done + changes
+
+          if result != lines:
+              with open(config, 'w', encoding='utf-8', newline='') as f:
+                  f.write(''.join(result))
+
+
+          def peers(held):
+              return ', '.join('`%s` %s %s' % (h, text(new) + ' allows' if low == new else '%s to %s allow' % (text(low), text(new)),
+                                              ' or '.join('`%s`' % r for r in rs))
+                               for h, low, new, rs in held)
+
+
+          bullets = []
+          for change in changes:
+              kind, dep, where = change[:3]
+              if kind == 'add':
+                  _, _, _, _, first, top, held = change
+                  bullets.append('- `%s` (%s): ignore `>= %s`. The latest release is %s; %s.' % (dep, where, text(first), text(top), peers(held)))
+              elif kind == 'change':
+                  _, _, _, old, first, top, held = change
+                  bullets.append('- `%s` (%s): ignore `>= %s` instead of `>= %s`. The latest release is %s; %s.'
+                                 % (dep, where, text(first), text(old) if old else '?', text(top), peers(held)))
+              else:
+                  _, _, _, old, present = change
+                  bullets.append('- `%s` (%s): entry removed, %s.' % (dep, where, 'its peers allow its latest release'
+                                                                      if present else 'no longer a dependency there'))
+          print('\n'.join(bullets) or 'Nothing to change.')
+          with open(body, 'w', encoding='utf-8') as f:
+              f.write('\n'.join([
+                  'Automated by the ncmake Dependabot ignores workflow.',
+                  '',
+                  'npm 7 and newer stop `npm ci` with ERESOLVE when a package of the lock file names a peer dependency in a range '
+                  'the installed version is outside of, so a Dependabot update to such a release fails, and with groups the whole '
+                  'group. The entries this workflow keeps in `%s`, each marked with `%s`, hold those releases back until the peers '
+                  'allow the latest release.' % (config, MARK),
+                  '',
+              ] + bullets + [
+                  '',
+                  'A `@dependabot ignore` comment is stored by Dependabot apart from this file and holds a release back on its own; '
+                  '`@dependabot unignore <dependency>` on a grouped or a security update pull request of Dependabot lifts it.',
+                  '',
+                  'Review the diff and merge.',
+                  '',
+              ]))
+          with open(summary, 'a', encoding='utf-8') as f:
+              f.write(('\n'.join(bullets) or 'Nothing to change.') + '\n')
+
+      - name: Open pull request
+        if: steps.ignores.outputs.config != ''
+        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          sign-commits: true
+          signoff: true
+          base: ${{ github.ref_name }}
+          branch: ncmake/deps/dependabot-ignores
+          delete-branch: true
+          add-paths: ${{ steps.ignores.outputs.config }}
+          title: 'build(deps): sync the Dependabot ignores with the peer ranges'
+          commit-message: 'build(deps): sync the Dependabot ignores with the peer ranges'
+          body-path: ${{ runner.temp }}/body.md
+
+  cleanup:
+    # Delete the workflow's own branch as soon as its pull request is merged. It
+    # only ever touches an ncmake/deps/dependabot-ignores pushed to this
+    # repository, never a fork's branch of the same name.
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.merged == true
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.head.ref == 'ncmake/deps/dependabot-ignores'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create app token
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ secrets.NCMAKE_UPDATER_CLIENT_ID }}
+          private-key: ${{ secrets.NCMAKE_UPDATER_PRIVATE_KEY }}
+          permission-contents: write # delete the branch
+          permission-metadata: read
+
+      - name: Fetch the retry script
+        run: curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/retry.sh" "$NCMAKE_RETRY"
+
+      - name: Delete the merged branch if it is still there
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          # The setting "Automatically delete head branches" may have removed it
+          # already; a redundant run is a quiet no-op. curl, not gh: to the
+          # retry script a 404 of curl means gone and a 422 is final, where a
+          # failed gh call may be a lost connection as well. The token goes to
+          # curl in a file only the job can read, so it does not show in the
+          # process list.
+          headers=$(mktemp)
+          trap 'rm -f "$headers"' EXIT
+          printf 'Authorization: Bearer %s\n' "$GH_TOKEN" > "$headers"
+          found=$(sh "$RUNNER_TEMP/retry.sh" --missing-ok curl -fsSL -H @"$headers" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/git/ref/heads/$HEAD_REF")
+          if [ -n "$found" ]; then
+            sh "$RUNNER_TEMP/retry.sh" curl -fsSL -X DELETE -H @"$headers" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/git/refs/heads/$HEAD_REF" \
+              || echo "Branch was removed concurrently; nothing to do."
+          else
+            echo "Branch already deleted; nothing to do."
+          fi
