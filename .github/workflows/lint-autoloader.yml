@@ -1,0 +1,101 @@
+# SPDX-FileCopyrightText: 2026 [ernolf] Raphael Gradenwitz <raphael.gradenwitz@googlemail.com>
+# SPDX-License-Identifier: MIT
+#
+# Class loading gate: a class the server cannot load the way the app ships
+# it, or a package the server ships itself.
+# https://github.com/ernolf/ncmake
+#
+# The job runs make php-audit of ncmake, the same target a maintainer runs
+# locally, on the checkout: the analyser holds composer/autoload.php, the
+# autoload maps of composer.json and composer/composer.json and the namespace
+# of every class in lib/ against the way the server loads the classes of an
+# app, and the packages of vendor/, or else composer.lock, against those that
+# each Nextcloud major appinfo/info.xml declares ships itself. It reads the
+# PHP source and needs no build and no dev dependencies. The ncmake bootstrap
+# is fetched into the runner's temp directory, so the repository needs none of
+# its own. Only the step that fetches the ncmake modules sees a token.
+#
+# Every [!] finding of class loading fails the job, autoloader-*,
+# namespace-mismatch and psr-0, and so does vendor-shadows-server, with each
+# place in the job summary. A repository without appinfo/info.xml passes, so
+# the workflow can be installed anywhere without becoming a permanent red
+# cross.
+
+name: Lint autoloader
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-autoloader-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  NCMAKE_BOOTSTRAP: https://raw.githubusercontent.com/ernolf/ncmake/main/bootstrap/GNUmakefile
+
+jobs:
+  lint-autoloader:
+    name: lint-autoloader
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check for a Nextcloud app
+        id: app
+        run: |
+          if [ -f appinfo/info.xml ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No appinfo/info.xml in this repository; nothing to audit." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Fetch ncmake
+        if: steps.app.outputs.found == 'true'
+        env:
+          # make dev-init lists the ncmake modules through the GitHub API, which
+          # answers an anonymous call from a shared hosted runner with 403 every
+          # so often.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # curl's own retry, on the terms of the retry script of ncmake, which
+          # is not there yet: 30 tries, 10 seconds apart, whatever failed.
+          curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/ncmake-bootstrap.mk" "$NCMAKE_BOOTSTRAP"
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory dev-init
+
+      - name: Run make php-audit
+        if: steps.app.outputs.found == 'true'
+        run: |
+          out="$RUNNER_TEMP/php-audit.txt"
+          json="$RUNNER_TEMP/php-audit.json"
+          rc=0
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory php-audit ARGS=--details JSON="$json" > "$out" || rc=$?
+          cat "$out"
+          if test "$rc" != 0 || ! test -s "$json"; then
+            echo "::error::make php-audit could not be carried out."
+            exit 1
+          fi
+          select='[.findings[] | select(.level == "warn" and ((.id | startswith("autoloader-")) or .id == "namespace-mismatch" or .id == "psr-0" or .id == "vendor-shadows-server"))]'
+          count="$(jq "$select | length" "$json")"
+          {
+            echo '## lint-autoloader'
+            echo
+            if test "$count" = 0; then
+              echo 'No class loading finding and no package the server ships itself.'
+            else
+              echo '```text'
+              jq -r "$select"' | .[] | .lines[]' "$json"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if test "$count" != 0; then
+            echo "::error::Class loading and shipped packages, findings of make php-audit: $count"
+            exit 1
+          fi
