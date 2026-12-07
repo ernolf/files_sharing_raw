@@ -13,7 +13,7 @@ use OCA\FilesSharingRaw\Service\RawShareRegistry;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http\Attribute\NoAdminRequired;
 use OCP\AppFramework\Http\DataResponse;
-use OCP\IConfig;
+use OCP\IAppConfig;
 use OCP\IGroupManager;
 use OCP\IRequest;
 use OCP\IUserSession;
@@ -25,7 +25,7 @@ class RawShareApiController extends Controller {
 	private IUserSession $userSession;
 	private RawShareRegistry $registry;
 	private PublicUrlBuilder $urlBuilder;
-	private IConfig $config;
+	private IAppConfig $appConfig;
 	private IGroupManager $groupManager;
 
 	public function __construct(
@@ -35,7 +35,7 @@ class RawShareApiController extends Controller {
 		IUserSession $userSession,
 		RawShareRegistry $registry,
 		PublicUrlBuilder $urlBuilder,
-		IConfig $config,
+		IAppConfig $appConfig,
 		IGroupManager $groupManager,
 	) {
 		parent::__construct($appName, $request);
@@ -43,7 +43,7 @@ class RawShareApiController extends Controller {
 		$this->userSession = $userSession;
 		$this->registry = $registry;
 		$this->urlBuilder = $urlBuilder;
-		$this->config = $config;
+		$this->appConfig = $appConfig;
 		$this->groupManager = $groupManager;
 	}
 
@@ -58,7 +58,7 @@ class RawShareApiController extends Controller {
 		if ($user === null) {
 			return false;
 		}
-		$group = $this->config->getAppValue(Application::APP_ID, Application::CONFIG_CSP_EDITOR_GROUP, Application::CSP_EDITOR_GROUP_DEFAULT);
+		$group = $this->appConfig->getValueString(Application::APP_ID, Application::CONFIG_CSP_EDITOR_GROUP, Application::CSP_EDITOR_GROUP_DEFAULT);
 		return $this->groupManager->isInGroup($user->getUID(), $group);
 	}
 

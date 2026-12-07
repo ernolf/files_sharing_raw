@@ -7,6 +7,7 @@
 
 namespace OCA\FilesSharingRaw\AppInfo;
 
+use OCA\FilesSharingRaw\ConfigLexicon;
 use OCA\FilesSharingRaw\Controller\PrivatePageController;
 use OCA\FilesSharingRaw\Controller\PubPageController;
 use OCA\FilesSharingRaw\Controller\RawShareApiController;
@@ -23,6 +24,7 @@ use OCP\AppFramework\Bootstrap\IBootstrap;
 use OCP\AppFramework\Bootstrap\IRegistrationContext;
 use OCP\AppFramework\Http\Events\BeforeTemplateRenderedEvent;
 use OCP\Files\IRootFolder;
+use OCP\IAppConfig;
 use OCP\IConfig;
 use OCP\IGroupManager;
 use OCP\IRequest;
@@ -52,6 +54,8 @@ class Application extends App implements IBootstrap {
 	public function register(IRegistrationContext $context): void {
 		$this->registerServices($context);
 		$this->registerControllers($context);
+
+		$context->registerConfigLexicon(ConfigLexicon::class);
 
 		// Sharing sidebar integration
 		$context->registerEventListener(BeforeTemplateRenderedEvent::class, BeforeTemplateRenderedListener::class);
@@ -162,12 +166,12 @@ class Application extends App implements IBootstrap {
 			$registry = $container->get('RawShareRegistry');
 			/** @var PublicUrlBuilder $publicUrlBuilder */
 			$publicUrlBuilder = $container->get('PublicUrlBuilder');
-			/** @var IConfig $config */
-			$config = $container->get('OCP\IConfig');
+			/** @var IAppConfig $appConfig */
+			$appConfig = $container->get('OCP\IAppConfig');
 			/** @var IGroupManager $groupManager */
 			$groupManager = $container->get('OCP\IGroupManager');
 
-			return new RawShareApiController($appName, $request, $shareManager, $userSession, $registry, $publicUrlBuilder, $config, $groupManager);
+			return new RawShareApiController($appName, $request, $shareManager, $userSession, $registry, $publicUrlBuilder, $appConfig, $groupManager);
 		});
 	}
 }
