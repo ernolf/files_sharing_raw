@@ -128,10 +128,7 @@ class PubPageController extends Controller {
 		return $this->rawRegistry->isEnabled((int)$share->getId());
 	}
 
-	#[NoAdminRequired]
-	#[NoCSRFRequired]
-	#[PublicPage]
-	public function getByToken($token) {
+	private function getByToken($token) {
 		try {
 			$share = $this->shareManager->getShareByToken($token);
 			if ($share->getShareType() !== IShare::TYPE_LINK) {
@@ -156,10 +153,7 @@ class PubPageController extends Controller {
 		return $this->getByToken($token);
 	}
 
-	#[NoAdminRequired]
-	#[NoCSRFRequired]
-	#[PublicPage]
-	public function getByTokenAndPath($token, $path) {
+	private function getByTokenAndPath($token, $path) {
 		try {
 			$share = $this->shareManager->getShareByToken($token);
 			if ($share->getShareType() !== IShare::TYPE_LINK) {
