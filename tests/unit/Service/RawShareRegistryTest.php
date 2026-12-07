@@ -71,6 +71,7 @@ class RawShareRegistryTest extends TestCase {
 
 		self::assertTrue($this->registry->isEnabled(5));
 		self::assertSame("default-src 'self'", $this->registry->getCsp(5));
+		self::assertFalse($this->registry->isRawOnly(5));
 		self::assertNotNull($this->registry->getMeta(5));
 	}
 
@@ -90,6 +91,16 @@ class RawShareRegistryTest extends TestCase {
 		self::assertFalse($this->registry->isEnabled(5));
 		$this->registry->enable(5, null);
 		self::assertTrue($this->registry->isEnabled(5));
+	}
+
+	public function testEnableKeepsTheRowItWrote(): void {
+		$this->time->method('getTime')->willReturn(1000);
+		$this->mapper->expects(self::never())->method('findByShareIdOrNull');
+		$this->mapper->method('upsert')->willReturn($this->entity(true, "default-src 'self'", true));
+
+		$this->registry->enable(5, "default-src 'self'", true);
+		self::assertSame("default-src 'self'", $this->registry->getCsp(5));
+		self::assertTrue($this->registry->isRawOnly(5));
 	}
 
 	public function testDisableForgetsTheRowReadBefore(): void {

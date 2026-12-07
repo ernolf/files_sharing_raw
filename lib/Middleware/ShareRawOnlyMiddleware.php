@@ -42,14 +42,15 @@ class ShareRawOnlyMiddleware extends Middleware {
 		}
 
 		$token = $m[1];
+		$state = $this->mapper->findRawOnlyStateByToken($token);
 
 		// A password-protected share is never served raw, so raw-only would leave
 		// it unreachable.
-		if ($this->mapper->isPasswordProtectedByToken($token)) {
+		if ($state['passwordProtected']) {
 			return;
 		}
 
-		if ($this->mapper->isRawOnlyByToken($token) || $this->isRawOnlyByConfig($token)) {
+		if ($state['rawOnly'] || $this->isRawOnlyByConfig($token)) {
 			throw new NotFoundException('Raw-only share');
 		}
 	}
