@@ -49,42 +49,36 @@ class RawShareMapper extends QBMapper {
 	}
 
 	/**
-	 * Returns true if the share identified by $token is raw-enabled and has raw_only = true.
-	 * Uses a JOIN against the NC share table to resolve token → share_id in a single query.
+	 * Whether the share identified by $token has a password, and whether it is
+	 * raw-enabled with raw_only = true. The middleware needs both on every share
+	 * page, so one query answers them. An unknown token yields false for both.
+	 *
+	 * @return array{passwordProtected: bool, rawOnly: bool}
 	 */
-	public function isRawOnlyByToken(string $token): bool {
+	public function findRawOnlyStateByToken(string $token): array {
 		$qb = $this->db->getQueryBuilder();
-		$qb->select('rs.raw_only')
-			->from('raw_shares', 'rs')
-			->join('rs', 'share', 's', $qb->expr()->eq('rs.share_id', 's.id'))
+		$qb->select('s.password')
+			->selectAlias('rs.id', 'raw_only_id')
+			->from('share', 's')
+			->leftJoin('s', 'raw_shares', 'rs', $qb->expr()->andX(
+				$qb->expr()->eq('rs.share_id', 's.id'),
+				$qb->expr()->eq('rs.enabled', $qb->createNamedParameter(1, IQueryBuilder::PARAM_INT)),
+				$qb->expr()->eq('rs.raw_only', $qb->createNamedParameter(1, IQueryBuilder::PARAM_INT)),
+			))
 			->where($qb->expr()->eq('s.token', $qb->createNamedParameter($token, IQueryBuilder::PARAM_STR)))
-			->andWhere($qb->expr()->eq('rs.enabled', $qb->createNamedParameter(1, IQueryBuilder::PARAM_INT)))
-			->andWhere($qb->expr()->eq('rs.raw_only', $qb->createNamedParameter(1, IQueryBuilder::PARAM_INT)))
 			->setMaxResults(1);
 
 		$result = $qb->executeQuery();
 		$row = $result->fetch();
 		$result->closeCursor();
 
-		return $row !== false;
-	}
-
-	/**
-	 * Returns true if the share identified by $token has a password.
-	 */
-	public function isPasswordProtectedByToken(string $token): bool {
-		$qb = $this->db->getQueryBuilder();
-		$qb->select('id')
-			->from('share')
-			->where($qb->expr()->eq('token', $qb->createNamedParameter($token, IQueryBuilder::PARAM_STR)))
-			->andWhere($qb->expr()->isNotNull('password'))
-			->setMaxResults(1);
-
-		$result = $qb->executeQuery();
-		$row = $result->fetch();
-		$result->closeCursor();
-
-		return $row !== false;
+		if ($row === false) {
+			return ['passwordProtected' => false, 'rawOnly' => false];
+		}
+		return [
+			'passwordProtected' => $row['password'] !== null,
+			'rawOnly' => $row['raw_only_id'] !== null,
+		];
 	}
 
 	/**
