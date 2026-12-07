@@ -1,0 +1,250 @@
+# SPDX-FileCopyrightText: 2026 [ernolf] Raphael Gradenwitz <raphael.gradenwitz@googlemail.com>
+# SPDX-License-Identifier: MIT
+#
+# Profile: the database queries a pull request adds to the requests a
+# Nextcloud server answers, and the requests it breaks.
+# https://github.com/ernolf/ncmake
+#
+# The job builds the base the pull request is merged into and the head with
+# make build of ncmake, packs the base with make dist, and runs make profile
+# with the base as the previous release, the same targets a maintainer runs
+# locally. make profile starts the server image ghcr.io/ernolf/ncmake-server
+# of the highest major the app declares with nextcloud/profiler enabled and
+# sends the same requests to it three times: without the app, with the base
+# and with the head, which replaces the base as an update would. The requests
+# are those a client sends all day, the GET routes of the app and what
+# profile_requests in ncmake.mk names. Which requests, how many rounds and
+# what counts as more than noise live in ncmake only. The ncmake bootstrap is
+# fetched into the runner's temp directory, so the repository needs none of
+# its own. Only the step that fetches the ncmake modules sees a token; the
+# builds run the app's composer and npm steps and hold none that may write to
+# the repository.
+#
+# A request that runs more database queries with the head than with the base,
+# with the app in the backtrace of an added one, fails the job; the job
+# summary lists each with the added SQL and the frame of the app. So does a
+# request that fails worse with the head than with the base: with an error
+# where there was none, or with a server error where there was a client error,
+# also one the server records no profile for. Only the counts and the status
+# are compared, never the times. A base that has no appinfo/info.xml or
+# does not build, or does not enable on that server, leaves the comparison
+# out with a note. A repository without appinfo/info.xml passes, so the
+# workflow can be installed anywhere without becoming a permanent red cross.
+# The report goes to the job summary, and what each phase left to the
+# artifact profile.
+#
+# The list also goes into a comment on the pull request, which a later run
+# updates, from a job of its own that holds the write permission and runs
+# nothing of the app. A pull request from a fork gets a token that cannot
+# write, so it gets no comment, only the job summary.
+
+name: Profile
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: profile-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  NCMAKE_BOOTSTRAP: https://raw.githubusercontent.com/ernolf/ncmake/main/bootstrap/GNUmakefile
+  NCMAKE_RETRY: https://raw.githubusercontent.com/ernolf/ncmake/main/lib/retry.sh
+
+jobs:
+  profile:
+    name: profile
+    runs-on: ubuntu-latest
+    outputs:
+      failing: ${{ steps.profile.outputs.failing }}
+      comment: ${{ steps.profile.outputs.comment }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit a pull request is tested as, and its first
+          # parent, the base it is merged into.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check for a Nextcloud app
+        id: app
+        run: |
+          if [ -f appinfo/info.xml ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No appinfo/info.xml in this repository; nothing to profile." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Fetch the ncmake modules
+        if: steps.app.outputs.found == 'true'
+        env:
+          # make dev-init lists the ncmake modules through the GitHub API, which
+          # answers an anonymous call from a shared hosted runner with 403 every
+          # so often.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # curl's own retry, on the terms of the retry script of ncmake, which
+          # is not there yet: 30 tries, 10 seconds apart, whatever failed.
+          curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/ncmake-bootstrap.mk" "$NCMAKE_BOOTSTRAP"
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory dev-init
+
+      # A base that does not build is no fault of the pull request: the head is
+      # then profiled without the comparison.
+      - name: Build the base
+        if: steps.app.outputs.found == 'true'
+        run: |
+          base="$RUNNER_TEMP/base"
+          git worktree add --detach "$base" HEAD^1
+          if ! [ -f "$base/appinfo/info.xml" ]; then
+            echo "::warning::The base has no appinfo/info.xml, so the head is profiled without a comparison."
+          elif make -C "$base" -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory build \
+            && make -C "$base" -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory dist; then
+            cp "$base"/build/artifacts/dist/*.tar.gz "$RUNNER_TEMP/base.tar.gz"
+          else
+            echo "::warning::The base does not build, so the head is profiled without a comparison."
+          fi
+
+      - name: Run make build
+        if: steps.app.outputs.found == 'true'
+        run: make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory build
+
+      # The step ends with 0 whenever it got a report, so that its outputs
+      # are set; the step after it fails the job.
+      - name: Run make profile
+        id: profile
+        if: steps.app.outputs.found == 'true'
+        run: |
+          out="$RUNNER_TEMP/profile.txt"
+          json="$RUNNER_TEMP/profile.json"
+          comment="$RUNNER_TEMP/comment.md"
+          previous=none
+          if [ -f "$RUNNER_TEMP/base.tar.gz" ]; then
+            previous="$RUNNER_TEMP/base.tar.gz"
+          fi
+          rc=0
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory profile PREVIOUS="$previous" ARGS=--details JSON="$json" > "$out" || rc=$?
+          cat "$out"
+          if test "$rc" != 0 || ! test -s "$json"; then
+            echo "::error::make profile could not be carried out."
+            exit 1
+          fi
+          count() { jq '[.findings[] | select(.id | IN($ARGS.positional[]))] | length' "$json" --args "$@"; }
+          lines() { jq -r '.findings[] | select(.id | IN($ARGS.positional[])) | .lines[]' "$json" --args "$@"; }
+          fence() {
+            echo '```text'
+            cat
+            echo '```'
+          }
+          stopped="$(count server-stopped server-not-run enable-failed)"
+          failing="$(count request-broken-since queries-added-since)"
+          without="$(count server-none previous-none previous-not-enabled)"
+          if test "$stopped" != 0; then
+            text='The head could not be measured:'
+          elif test "$failing" != 0; then
+            text='The head breaks requests or adds database queries to them, against the base:'
+          elif test "$without" != 0; then
+            text='The head was not compared with the base:'
+          else
+            text='No request fails worse or runs more database queries with the head than with the base.'
+          fi
+          {
+            echo '## profile'
+            echo
+            echo "$text"
+            echo
+            if test "$stopped" != 0; then
+              lines server-stopped server-not-run enable-failed | fence
+            elif test "$failing" != 0; then
+              lines request-broken-since queries-added-since | fence
+            fi
+            if test "$without" != 0; then
+              lines server-none previous-none previous-not-enabled | fence
+            fi
+            echo
+            echo '<details><summary>The report of make profile</summary>'
+            echo
+            fence < "$out"
+            echo
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if test "$stopped" != 0; then
+            echo "::error::make profile could not measure the head on the server."
+            exit 1
+          fi
+          # The first line marks the comment a later run updates. The list is
+          # cut below the length GitHub takes for a comment.
+          {
+            echo '<!-- ncmake-profile -->'
+            echo '### ncmake profile'
+            echo
+            echo "$text"
+            echo
+            if test "$failing" != 0; then
+              lines request-broken-since queries-added-since | awk '{ n += length($0) + 1; if (n > 60000) { print "..."; exit } print }' | fence
+            elif test "$without" != 0; then
+              lines server-none previous-none previous-not-enabled | fence
+            fi
+            echo
+            echo "The [job summary]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) has the whole report, the artifact profile what each phase left."
+          } > "$comment"
+          echo "failing=$failing" >> "$GITHUB_OUTPUT"
+          echo "comment=$(base64 -w0 "$comment")" >> "$GITHUB_OUTPUT"
+
+      - name: Fail on broken requests and added queries
+        if: steps.profile.outputs.failing != '' && steps.profile.outputs.failing != '0'
+        run: |
+          echo "::error::The head breaks requests of the server or adds database queries to them, against the base; the job summary lists them."
+          exit 1
+
+      - name: Upload what each phase left
+        if: always() && steps.app.outputs.found == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: profile
+          path: |
+            build/profile
+            build/reports/profile.txt
+          if-no-files-found: ignore
+
+  comment:
+    name: comment
+    needs: profile
+    # The token of a pull request from a fork cannot write, so only a pull
+    # request from a branch of this repository gets a comment; one of
+    # Dependabot does, as the permissions of the job apply to it too.
+    if: ${{ !cancelled() && needs.profile.outputs.comment != '' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Fetch the retry script of ncmake
+        run: curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/retry.sh" "$NCMAKE_RETRY"
+
+      # The comment of an earlier run is updated, also when the head breaks no
+      # request and adds no query any more; without one a comment is made only
+      # when it breaks one or adds one.
+      - name: Comment on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          FAILING: ${{ needs.profile.outputs.failing }}
+          COMMENT: ${{ needs.profile.outputs.comment }}
+        run: |
+          # retry.sh repeats a command, not its input, so the body goes in as
+          # a file.
+          printf '%s' "$COMMENT" | base64 -d | jq -Rs '{body: .}' > "$RUNNER_TEMP/comment.json"
+          sh "$RUNNER_TEMP/retry.sh" gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
+            > "$RUNNER_TEMP/comment-pages.json"
+          id="$(jq -s -r 'add // [] | map(select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- ncmake-profile -->")))) | last | .id // empty' "$RUNNER_TEMP/comment-pages.json")"
+          if [ -n "$id" ]; then
+            sh "$RUNNER_TEMP/retry.sh" gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" \
+              --input "$RUNNER_TEMP/comment.json" > /dev/null
+          elif [ "$FAILING" != 0 ]; then
+            sh "$RUNNER_TEMP/retry.sh" gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
+              --input "$RUNNER_TEMP/comment.json" > /dev/null
+          fi
