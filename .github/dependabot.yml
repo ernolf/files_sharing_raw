@@ -95,6 +95,13 @@ updates:
       npm:
         patterns:
           - "*"
+    ignore:
+      # ncmake: until its peers allow it
+      - dependency-name: "stylelint"
+        versions: [">= 18.0.0"]
+      # ncmake: until its peers allow it
+      - dependency-name: "vite"
+        versions: [">= 8.0.0"]
 
   - package-ecosystem: npm
     target-branch: stable0.7
