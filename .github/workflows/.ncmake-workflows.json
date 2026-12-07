@@ -39,6 +39,11 @@
     "sha": "a82f52ef72740cf6134ab3cb9a4226fdf56c37c0",
     "source": "ncmake"
   },
+  "lint-autoloader.yml": {
+    "hash": "952983203e2c52aeef914a4622e5edc788215169dd2c4791c7e3ff557ec7e39c",
+    "sha": "b73c4abcf39e521979cac81776c20b1b15036bdf",
+    "source": "ncmake"
+  },
   "lint-deps.yml": {
     "hash": "9a02abfe049c924450e67afbb43784b1d66da25299c670855e24b02856188a58",
     "sha": "775f33cee419ef25f763e1d13b93aa0f6fbaedff",
