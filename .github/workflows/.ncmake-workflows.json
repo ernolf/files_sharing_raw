@@ -90,8 +90,8 @@
     "source": "nextcloud"
   },
   "lint-vue-imports.yml": {
-    "hash": "cb61a296717fe0ce517914bdcf5cf04079e94d5d4a068d0011572bb3025d7fc0",
-    "sha": "1d0db38e9670e34e9301f5ed32defbd58675d7d3",
+    "hash": "827a063a03bc5d52ca100c8a7ad1b9bee03d4c967fe15c2515e835784c3fb445",
+    "sha": "c194b7ad9ced1a56158945c61954d9e063c752f5",
     "source": "ncmake"
   },
   "node-test.yml": {
