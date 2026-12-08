@@ -11,11 +11,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.10.0] - 2026-12-01
+## [0.10.0] - 2026-12-08
 
 ### Added
 
 - Support Nextcloud 36 on PHP 8.3 to 8.6 (#211)
+- Declare csp_editor_group in a config lexicon (#270)
+
+### Changed
+
+- Ship composer/autoload.php with the class map (#224)
+- Resolve the local path only for an offload (#232)
+- Read the share and its raw row once per request (#235)
+- Fewer database queries on share pages and in the share API (#278)
 
 [0.10.0]: https://github.com/ernolf/files_sharing_raw/releases/tag/v0.10.0
 
