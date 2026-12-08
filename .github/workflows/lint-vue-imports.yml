@@ -11,13 +11,21 @@
 # root throughout, so every app that follows the server as its example inherits
 # the weight. ncmake ships the gate itself.
 #
-# grep, not `eslint --rule no-restricted-imports`: the check is a single literal
-# specifier, and grep needs neither `npm ci` nor an ESLint setup in the
-# repository. An app that wants the rule in its editor as well can still add
-# no-restricted-imports to its own eslint.config.mjs.
+# The job runs make lint-vue-imports of the ncmake lint module, the same target
+# a maintainer runs locally, so both give the same result: the files it
+# collects and the pattern it matches live in that module only. Tracked
+# node_modules/ and vendor/ trees are not checked, and a line that opens with a
+# comment marker is no import. No linter is involved, so the repository needs
+# neither `npm ci` nor an ESLint setup; an app that wants the rule in its editor
+# as well can still add no-restricted-imports to its own eslint.config.mjs. The
+# ncmake bootstrap is fetched into the runner's temp directory, so the
+# repository needs none of its own. Only the step that fetches the ncmake
+# modules sees a token.
 #
 # A repository without a hit passes instead of failing, so the workflow can be
-# installed anywhere without becoming a permanent red cross.
+# installed anywhere without becoming a permanent red cross. The job keeps the
+# name "@nextcloud/vue root imports", which a branch protection names as its
+# required check. The report goes to the job summary.
 
 name: Lint Vue imports
 
@@ -33,6 +41,9 @@ concurrency:
   group: lint-vue-imports-${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
 
+env:
+  NCMAKE_BOOTSTRAP: https://raw.githubusercontent.com/ernolf/ncmake/main/bootstrap/GNUmakefile
+
 jobs:
   root-imports:
     name: "@nextcloud/vue root imports"
@@ -43,63 +54,32 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Collect source files
-        id: collect
+      - name: Fetch ncmake
+        env:
+          # make dev-init lists the ncmake modules through the GitHub API, which
+          # answers an anonymous call from a shared hosted runner with 403 every
+          # so often.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          list="$RUNNER_TEMP/vue-source-files"
-          : > "$list"
-          # Tracked files only: a checkout carries nothing else worth checking,
-          # and git handles names with spaces through the NUL separator.
-          while IFS= read -r -d '' f; do
-            test -f "$f" || continue
-            # A tracked dependency tree is not this repository's source, and the
-            # library's own files would report the barrel it defines.
-            case "$f" in
-              node_modules/* | */node_modules/* | vendor/* | */vendor/*)
-                continue
-                ;;
-            esac
-            case "$f" in
-              *.vue | *.js | *.mjs | *.cjs | *.jsx | *.ts | *.mts | *.cts | *.tsx)
-                printf '%s\n' "$f" >> "$list"
-                ;;
-            esac
-          done < <(git ls-files -z)
-          count="$(wc -l < "$list")"
-          echo "count=$count" >> "$GITHUB_OUTPUT"
-          echo "Source files to check: $count"
+          # curl's own retry, on the terms of the retry script of ncmake, which
+          # is not there yet: 30 tries, 10 seconds apart, whatever failed.
+          curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/ncmake-bootstrap.mk" "$NCMAKE_BOOTSTRAP"
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory dev-init
 
-      - name: Check for root imports
-        if: steps.collect.outputs.count != '0'
+      - name: Run make lint-vue-imports
         run: |
-          # The specifier has to end right after `vue`, so an entry-point path
-          # such as @nextcloud/vue/components/NcButton passes. Four forms reach
-          # the barrel: a static import or re-export, a side-effect or dynamic
-          # import, a CommonJS require, and a test double, where both vi.mock
-          # and jest.mock end in `mock(`.
-          pattern="(from|import|mock\(|require\()[[:space:]]*\(?[[:space:]]*['\"]@nextcloud/vue['\"]"
-          # A commented-out import is not an import. Only a line that opens with
-          # a comment marker is dropped, so no real import can be hidden this
-          # way; the prefix is grep's own `path:line:`, and a path containing a
-          # colon merely keeps such a line in the report.
-          comment="^[^:]*:[0-9]+:[[:space:]]*(//|/\*|\*)"
-          hits="$RUNNER_TEMP/vue-root-imports"
-          # -d '\n' keeps names with spaces intact; both greps exit 1 on a batch
-          # without a match, which is not an error here.
-          xargs -r -d '\n' -a "$RUNNER_TEMP/vue-source-files" grep -nHE "$pattern" | grep -vE "$comment" > "$hits" || true
-          if ! test -s "$hits"; then
-            echo "No file imports the @nextcloud/vue root."
-            exit 0
+          out="$RUNNER_TEMP/lint-vue-imports.txt"
+          rc=0
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory lint-vue-imports > "$out" || rc=$?
+          cat "$out"
+          {
+            echo '## lint-vue-imports'
+            echo
+            echo '```text'
+            cat "$out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if test "$rc" != 0; then
+            echo "::error::make lint-vue-imports failed: a source file imports the @nextcloud/vue root, or a run that could not be carried out."
+            exit 1
           fi
-          cat "$hits"
-          echo
-          echo "Lines with the root specifier: $(wc -l < "$hits")"
-          echo "Files affected: $(cut -d: -f1 "$hits" | sort -u | wc -l)"
-          echo
-          echo "Import the component entry point instead, for example:"
-          echo "  import NcButton from '@nextcloud/vue/components/NcButton'"
-          exit 1
-
-      - name: Nothing to check
-        if: steps.collect.outputs.count == '0'
-        run: echo "No Vue, JavaScript or TypeScript file in this repository; nothing to check."
