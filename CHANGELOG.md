@@ -11,6 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.7] - 2026-12-08
+
+### Changed
+
+- Ship composer/autoload.php [stable0.7] (#226)
+- Resolve the local path only for an offload [stable0.7] (#233)
+- Read the share and its raw row once per request [stable0.7] (#237)
+- Fewer database queries on share pages and in the share API [stable0.7] (#279)
+
+[0.7.7]: https://github.com/ernolf/files_sharing_raw/releases/tag/v0.7.7
+
 ## [0.7.6] - 2026-12-01
 
 ### Fixed
