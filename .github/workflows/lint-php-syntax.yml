@@ -12,21 +12,32 @@
 # purpose: ncmake wins a name collision, so a generic lint-php.yml here would
 # silently replace the Nextcloud template in every app that installs it.
 #
-# Which PHP versions to check is resolved at run time, in this order:
+# The job runs make lint-php-syntax of the ncmake lint module, the same target a
+# maintainer runs locally, so both give the same result: the files it collects,
+# the PHP versions and the PHP image of each version live in that module only.
+# Tracked vendor/ and node_modules/ trees and a path with {{, the template of a
+# generator, are not checked. The ncmake bootstrap is fetched into the runner's
+# temp directory, so the repository needs none of its own. Only the step that
+# fetches the ncmake modules sees a token.
+#
+# Which PHP versions are checked, in this order:
 #
 #   1. the repository variable PHP_VERSIONS  (gh variable set PHP_VERSIONS -b "8.2 8.4")
 #   2. a .php-version file in the repository
 #   3. in a Nextcloud app, the PHP range its servers run on, as make
-#      lint-php-syntax and make php-compat of ncmake derive it
-#   4. PHP_VERSIONS_DEFAULT below
+#      php-compat of ncmake derives it
+#   4. 8.2 and 8.4, the default of the lint module
 #
 # so the installed file stays byte-identical in every repository: the lock hash
 # in .github/workflows/.ncmake-workflows.json keeps matching and the workflow
-# updater keeps managing it. A PHP bump is then one edit here that the updater
-# carries into every repository.
+# updater keeps managing it.
 #
-# The matrix is dynamic, so its job names change with the versions. Branch
-# protection must therefore require php-lint-summary, not a matrix leg.
+# A parse or fatal error under any of the versions fails the job; a warning or
+# a deprecation does not. A repository without PHP files passes instead of
+# failing, so the workflow can be installed anywhere without becoming a
+# permanent red cross. Every version is checked in the one job lint-php-syntax,
+# which a branch protection names as its required check. The report goes to
+# the job summary.
 
 name: Lint php syntax
 
@@ -43,173 +54,48 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Oldest and newest version to check when a repository that is no app
-  # states nothing.
-  PHP_VERSIONS_DEFAULT: "8.2 8.4"
-  # Every download of the job runs through this script of ncmake, on its terms:
-  # RETRY_MAX tries, RETRY_PAUSE seconds apart. curl fetches the script on the
-  # same terms, 30 tries 10 seconds apart, whatever failed.
-  NCMAKE_RETRY: https://raw.githubusercontent.com/ernolf/ncmake/main/lib/retry.sh
+  NCMAKE_BOOTSTRAP: https://raw.githubusercontent.com/ernolf/ncmake/main/bootstrap/GNUmakefile
 
 jobs:
-  versions:
-    name: php-versions
+  lint-php-syntax:
+    name: lint-php-syntax
     runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.resolve.outputs.matrix }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Fetch the retry script
-        run: curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/retry.sh" "$NCMAKE_RETRY"
-
-      - name: Resolve the version matrix
-        id: resolve
+      - name: Fetch ncmake
         env:
-          PHP_VERSIONS_VAR: ${{ vars.PHP_VERSIONS }}
+          # make dev-init lists the ncmake modules through the GitHub API, which
+          # answers an anonymous call from a shared hosted runner with 403 every
+          # so often.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          versions="$PHP_VERSIONS_VAR"
-          if [ -z "$versions" ] && [ -f .php-version ]; then
-            versions="$(cat .php-version)"
-          fi
-          # python3 builds the JSON array: assembling it in the shell would
-          # need unquoted word splitting, which shellcheck rightly flags. It
-          # also falls back to the default when the variable and the file are
-          # absent or hold only separators, so the matrix cannot be empty -
-          # that would fail the whole run with "does not contain any values".
-          python3 - "$versions" "$PHP_VERSIONS_DEFAULT" <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          import os
-          import re
-          import subprocess
-          import sys
-          import xml.etree.ElementTree as ET
+          # curl's own retry, on the terms of the retry script of ncmake, which
+          # is not there yet: 30 tries, 10 seconds apart, whatever failed.
+          curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/ncmake-bootstrap.mk" "$NCMAKE_BOOTSTRAP"
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory dev-init
 
-          SERVER = 'https://raw.githubusercontent.com/nextcloud/server'
-          SCHEDULE = 'https://raw.githubusercontent.com/wiki/nextcloud/server/Maintenance-and-Release-Schedule.md'
-          RETRY = os.path.join(os.environ['RUNNER_TEMP'], 'retry.sh')
-          # The newest end-of-life major when the schedule cannot be read.
-          EOL_FALLBACK = '32'
-
-          def split(value):
-              return [v for v in re.split(r'[,;\s]+', value.strip()) if v]
-
-          # A 404 is an answer: the page or the stable branch is not there. Any
-          # other failure the retry script of ncmake repeats, and its last one
-          # ends the job instead of reading as a missing page.
-          def fetch(url):
-              p = subprocess.run(['sh', RETRY, '--missing-ok', 'curl', '-fsSL', url],
-                                 stdout=subprocess.PIPE, text=True, encoding='utf-8')
-              if p.returncode != 0:
-                  sys.exit(p.returncode)
-              return p.stdout or None
-
-          def info(path, attr):
-              e = ET.parse('appinfo/info.xml').getroot().find(path)
-              v = (e.get(attr) or '').strip() if e is not None else ''
-              return v if re.fullmatch(r'[0-9.]+', v) else ''
-
-          def major(v):
-              return v.split('.')[0] if v else ''
-
-          def minor(v):
-              p = v.split('.')
-              return f'{p[0]}.{p[1] if len(p) > 1 else 0}'
-
-          # A server states the PHP it refuses in its lib/versioncheck.php, read
-          # from its stable branch, or from master for a major without one.
-          def versioncheck(nc, pattern, shift):
-              text = fetch(f'{SERVER}/stable{nc}/lib/versioncheck.php')
-              if text is None:
-                  text = fetch(f'{SERVER}/master/lib/versioncheck.php') or ''
-              m = re.search(pattern, text)
-              if not m:
-                  return ''
-              n = int(m.group(1)) - shift
-              return f'{n // 10000}.{n % 10000 // 100}'
-
-          def key(v):
-              return [int(x) for x in v.split('.')]
-
-          # The floor is the declared PHP floor or the one of the oldest declared
-          # server, never below the floor of the newest end-of-life major; the
-          # ceiling is the newest PHP minor the highest declared server runs on.
-          def app_range():
-              if not os.path.isfile('appinfo/info.xml'):
-                  return []
-              declared = info('dependencies/php', 'min-version')
-              app = minor(declared) if declared else versioncheck(major(info('dependencies/nextcloud', 'min-version')), r'PHP_VERSION_ID < ([0-9]+)', 0)
-              schedule = (fetch(SCHEDULE) or '').split('## EOL Versions', 1)
-              eol = re.search(r'^\| \*\*([0-9]*)\*\*', schedule[1], re.M) if len(schedule) > 1 else None
-              floors = [v for v in (app, versioncheck(eol.group(1) if eol else EOL_FALLBACK, r'PHP_VERSION_ID < ([0-9]+)', 0)) if v]
-              if not floors:
-                  sys.exit('No PHP floor: neither appinfo/info.xml nor lib/versioncheck.php of the declared and the end-of-life server gave one')
-              ceiling = versioncheck(major(info('dependencies/nextcloud', 'max-version')), r'PHP_VERSION_ID >= ([0-9]+)', 100)
-              return sorted({max(floors, key=key), *([ceiling] if ceiling else [])}, key=key)
-
-          found = split(sys.argv[1]) or app_range() or split(sys.argv[2])
-          print('matrix=' + json.dumps(found))
-          PY
-          grep '^matrix=' "$GITHUB_OUTPUT" | tail -n 1
-
-  php-lint:
-    name: php-lint ${{ matrix.php-version }}
-    needs: versions
-    runs-on: ubuntu-latest
-    strategy:
-      # Every version reports on its own; one old version failing must not hide
-      # the result of the others.
-      fail-fast: false
-      matrix:
-        php-version: ${{ fromJSON(needs.versions.outputs.matrix) }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up php ${{ matrix.php-version }}
-        uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
-        with:
-          php-version: ${{ matrix.php-version }}
-          coverage: none
-          ini-file: development
+      - name: Run make lint-php-syntax
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Lint
+          # Empty when the repository sets no such variable; make then reads a
+          # .php-version file or takes its default.
+          PHP_VERSIONS: ${{ vars.PHP_VERSIONS }}
         run: |
-          # php -l takes one file per call, so xargs runs it per file; a
-          # repository without PHP files passes instead of failing. It runs
-          # without a memory limit, as only the parser runs: a large generated
-          # file exhausts the 128M of the development ini, and php stops on it
-          # without having checked it. php -l exits with 255 on a file it cannot
-          # parse, and xargs stops at a command that exits with 255, so a call
-          # that fails exits with 1: xargs goes on to the next file and the step
-          # still fails at the end.
-          # A dependency tree is left out, as make php-compat of ncmake checks
-          # what of it ships, and so is a path with {{, the template of a
-          # generator.
-          files=('*.php' '*.phtml' ':(exclude,glob)**/vendor/**' ':(exclude,glob)**/node_modules/**' ':(exclude)*{{*')
-          if [ -z "$(git ls-files -- "${files[@]}")" ]; then
-            echo "No PHP files in this repository; nothing to check."
-            exit 0
+          out="$RUNNER_TEMP/lint-php-syntax.txt"
+          rc=0
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory lint-php-syntax > "$out" || rc=$?
+          cat "$out"
+          {
+            echo '## lint-php-syntax'
+            echo
+            echo '```text'
+            cat "$out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if test "$rc" != 0; then
+            echo "::error::make lint-php-syntax failed: a parse or fatal error under one of the PHP versions, or a run that could not be carried out."
+            exit 1
           fi
-          git ls-files -z -- "${files[@]}" | xargs -0 -r -n 1 -P 4 sh -c "php -d memory_limit=-1 -l \"\$1\" || exit 1" php-lint
-
-  summary:
-    name: php-lint-summary
-    needs: php-lint
-    if: always()
-    permissions:
-      contents: none
-    runs-on: ubuntu-latest
-    steps:
-      - name: Summary status
-        run: |
-          # The one stable check name for branch protection: the matrix legs are
-          # named after versions and change when the versions change.
-          test "${{ needs.php-lint.result }}" = 'success' || test "${{ needs.php-lint.result }}" = 'skipped'
