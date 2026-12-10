@@ -17,20 +17,6 @@ class PublicUrlBuilder {
 		$this->url = $url;
 	}
 
-	/**
-	 * Build a canonical raw path for redirects (string, may be relative to instance).
-	 */
-	public function rawPath(string $token, string $path = ''): string {
-		return $this->publicTokenUrl($token, $path);
-	}
-
-	/**
-	 * Build a canonical rss path for redirects (string, may be relative to instance).
-	 */
-	public function rssPath(string $path = ''): string {
-		return $this->rssUrl($path);
-	}
-
 	public function publicTokenUrl(string $token, string $path = ''): string {
 		if ($path === '') {
 			return $this->url->linkToRouteAbsolute('files_sharing_raw.pubPage.getByTokenRoot', ['token' => $token]);
@@ -39,10 +25,11 @@ class PublicUrlBuilder {
 		return $this->url->linkToRouteAbsolute('files_sharing_raw.pubPage.getByTokenAndPathRoot', ['token' => $token, 'path' => $path]);
 	}
 
+	/**
+	 * An empty $path is the default of {path}, which the URL generator leaves
+	 * out together with its slash: /rss.
+	 */
 	public function rssUrl(string $path = ''): string {
-		if ($path === '') {
-			return $this->url->linkToRoute('files_sharing_raw.pubPage.getRssRoot');
-		}
 		return $this->url->linkToRoute('files_sharing_raw.pubPage.getRssRootPath', ['path' => $path]);
 	}
 }

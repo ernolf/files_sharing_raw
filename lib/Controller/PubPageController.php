@@ -67,22 +67,11 @@ class PubPageController extends Controller {
 		$this->rawRegistry = $rawRegistry;
 	}
 
-	private function redirectCanonicalIfNeeded(string $token, ?string $path): void {
-		$method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
-		if ($method !== 'GET' && $method !== 'HEAD') {
-			return;
-		}
-
-		$uri = $_SERVER['REQUEST_URI'] ?? '';
-		$reqPath = parse_url($uri, PHP_URL_PATH);
-		if ($reqPath === null || $reqPath === false) {
-			$reqPath = $uri;
-		}
-		if ($token !== 'rss' || !str_contains($reqPath, '/raw/rss')) {
-			return;
-		}
-
-		$target = $this->publicUrlBuilder->rssPath($path ?? '');
+	/**
+	 * 307 to $target, a URL the URL generator built, with the query string of
+	 * the request.
+	 */
+	private function redirectWithQuery(string $target): never {
 		$qs = $this->requestQueryString();
 		if ($qs !== '') {
 			$target .= '?' . $qs;
@@ -128,7 +117,12 @@ class PubPageController extends Controller {
 		return $this->rawRegistry->isEnabled((int)$share->getId());
 	}
 
-	private function getByToken($token) {
+	/**
+	 * $toRss: the request came through /raw, and the share is the one with the
+	 * token "rss", whose canonical URL is /rss. The redirect comes after the
+	 * share checks, so a share that is not served gets the plain 404 at both URLs.
+	 */
+	private function getByToken($token, bool $toRss) {
 		try {
 			$share = $this->shareManager->getShareByToken($token);
 			if ($share->getShareType() !== IShare::TYPE_LINK) {
@@ -137,7 +131,9 @@ class PubPageController extends Controller {
 			if (!$this->isAllowedShare($share, $token)) {
 				$this->plainNotFound();
 			}
-			$this->redirectCanonicalIfNeeded($token, null);
+			if ($toRss) {
+				$this->redirectWithQuery($this->publicUrlBuilder->rssUrl());
+			}
 			$node = $share->getNode();
 		} catch (\Throwable $e) {
 			$this->plainNotFound();
@@ -150,10 +146,13 @@ class PubPageController extends Controller {
 	#[PublicPage]
 	public function getByTokenRoot($token) {
 		// Root alias route: /raw/{token}
-		return $this->getByToken($token);
+		return $this->getByToken($token, $token === 'rss');
 	}
 
-	private function getByTokenAndPath($token, $path) {
+	/**
+	 * $toRss as for getByToken().
+	 */
+	private function getByTokenAndPath($token, $path, bool $toRss) {
 		try {
 			$share = $this->shareManager->getShareByToken($token);
 			if ($share->getShareType() !== IShare::TYPE_LINK) {
@@ -162,7 +161,9 @@ class PubPageController extends Controller {
 			if (!$this->isAllowedShare($share, $token)) {
 				$this->plainNotFound();
 			}
-			$this->redirectCanonicalIfNeeded($token, (string)$path);
+			if ($toRss) {
+				$this->redirectWithQuery($this->publicUrlBuilder->rssUrl((string)$path));
+			}
 			$dirNode = $share->getNode();
 		} catch (\Throwable $e) {
 			$this->plainNotFound();
@@ -184,26 +185,18 @@ class PubPageController extends Controller {
 	#[PublicPage]
 	public function getByTokenAndPathRoot($token, $path) {
 		// Root alias route: /raw/{token}/{path}
-		return $this->getByTokenAndPath($token, $path);
-	}
-
-	#[NoAdminRequired]
-	#[NoCSRFRequired]
-	#[PublicPage]
-	public function getRssRoot() {
-		// Root namespace alias: /rss -> behaves like /raw/rss
-		return $this->getByTokenRoot('rss');
+		return $this->getByTokenAndPath($token, $path, $token === 'rss');
 	}
 
 	#[NoAdminRequired]
 	#[NoCSRFRequired]
 	#[PublicPage]
 	public function getRssRootPath($path = '') {
-		// Root namespace alias: /rss/{path} -> behaves like /raw/rss/{path}
-		if ($path === '' || $path === null) {
-			return $this->getByTokenRoot('rss');
+		// Root namespace alias: /rss and /rss/{path} -> the share with the token "rss"
+		if ($path === '') {
+			return $this->getByToken('rss', false);
 		}
-		return $this->getByTokenAndPathRoot('rss', (string)$path);
+		return $this->getByTokenAndPath('rss', $path, false);
 	}
 
 	// Legacy routes: /apps/files_sharing_raw/... are kept so that links in that form keep
@@ -213,43 +206,20 @@ class PubPageController extends Controller {
 	#[NoCSRFRequired]
 	#[PublicPage]
 	public function legacyByToken($token) {
-		$target = $this->publicUrlBuilder->rawPath((string)$token);
-		$qs = $this->requestQueryString();
-		if ($qs !== '') {
-			$target .= '?' . $qs;
-		}
-		header('Location: ' . $target, true, 307);
-		exit;
+		$this->redirectWithQuery($this->publicUrlBuilder->publicTokenUrl((string)$token));
 	}
 
 	#[NoAdminRequired]
 	#[NoCSRFRequired]
 	#[PublicPage]
 	public function legacyByTokenAndPath($token, $path) {
-		$target = $this->publicUrlBuilder->rawPath((string)$token, (string)$path);
-		$qs = $this->requestQueryString();
-		if ($qs !== '') {
-			$target .= '?' . $qs;
-		}
-		header('Location: ' . $target, true, 307);
-		exit;
-	}
-
-	#[NoAdminRequired]
-	#[NoCSRFRequired]
-	#[PublicPage]
-	public function legacyRss() {
-		$target = $this->publicUrlBuilder->rssPath('');
-		header('Location: ' . $target, true, 307);
-		exit;
+		$this->redirectWithQuery($this->publicUrlBuilder->publicTokenUrl((string)$token, (string)$path));
 	}
 
 	#[NoAdminRequired]
 	#[NoCSRFRequired]
 	#[PublicPage]
 	public function legacyRssPath($path = '') {
-		$target = $this->publicUrlBuilder->rssPath((string)$path);
-		header('Location: ' . $target, true, 307);
-		exit;
+		$this->redirectWithQuery($this->publicUrlBuilder->rssUrl((string)$path));
 	}
 }
