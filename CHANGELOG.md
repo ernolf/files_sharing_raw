@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.8] - 2026-12-10
+
+### Fixed
+
+- Legacy shims before the token shims (#294)
+
+[0.7.8]: https://github.com/ernolf/files_sharing_raw/releases/tag/v0.7.8
+
 ## [0.7.7] - 2026-12-08
 
 ### Changed
