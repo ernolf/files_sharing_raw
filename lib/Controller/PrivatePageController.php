@@ -17,7 +17,6 @@ use OCP\Files\IRootFolder;
 use OCP\Files\NotFoundException;
 use OCP\IConfig;
 use OCP\IRequest;
-use OCP\IURLGenerator;
 use OCP\IUserSession;
 
 class PrivatePageController extends Controller {
@@ -35,9 +34,6 @@ class PrivatePageController extends Controller {
 	/** @var CspManager */
 	protected $cspManager;
 
-	/** @var IURLGenerator */
-	private $url;
-
 	/**
 	 * @param string $appName
 	 * @param IRequest $request
@@ -45,7 +41,6 @@ class PrivatePageController extends Controller {
 	 * @param CspManager $cspManager
 	 * @param IConfig $config
 	 * @param IUserSession $userSession
-	 * @param IURLGenerator $url
 	 */
 	public function __construct(
 		$appName,
@@ -54,14 +49,12 @@ class PrivatePageController extends Controller {
 		CspManager $cspManager,
 		IConfig $config,
 		IUserSession $userSession,
-		IURLGenerator $url,
 	) {
 		parent::__construct($appName, $request);
 
 		$this->rootFolder = $rootFolder;
 		$this->cspManager = $cspManager;
 		$this->config = $config;
-		$this->url = $url;
 
 		// Set loggedInUserId from the user session if available (null if anonymous)
 		// This is safer and more idiomatic than passing the UID into the constructor.
@@ -89,23 +82,5 @@ class PrivatePageController extends Controller {
 			return new NotFoundResponse();
 		}
 		$this->returnRawResponse($node);
-	}
-
-	// Legacy route: /apps/files_sharing_raw/u/{userId}/{path} is kept so that links in that
-	// form keep working; it 307-redirects to the canonical /raw/u/{userId}/{path} URL.
-
-	#[NoAdminRequired]
-	#[NoCSRFRequired]
-	public function legacyByPath($userId, $path) {
-		$canonical = $this->url->linkToRoute(
-			'files_sharing_raw.privatePage.getByPath',
-			['userId' => $userId, 'path' => $path]
-		);
-		$qs = $this->requestQueryString();
-		if ($qs !== '') {
-			$canonical .= '?' . $qs;
-		}
-		header('Location: ' . $canonical, true, 307);
-		exit;
 	}
 }
