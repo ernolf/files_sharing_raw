@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-10
+
+### Fixed
+
+- Legacy shims in order, no redirect loop below /rss [stable0.9] (#293)
+
+[0.9.3]: https://github.com/ernolf/files_sharing_raw/releases/tag/v0.9.3
+
 ## [0.9.2] - 2026-12-08
 
 ### Changed
