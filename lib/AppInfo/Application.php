@@ -148,10 +148,8 @@ class Application extends App implements IBootstrap {
 			$config = $container->get('OCP\IConfig');
 			/** @var IUserSession $userSession */
 			$userSession = $container->get('OCP\IUserSession');
-			/** @var IURLGenerator $url */
-			$url = $container->get('OCP\IURLGenerator');
 
-			return new PrivatePageController($appName, $request, $rootFolder, $cspManager, $config, $userSession, $url);
+			return new PrivatePageController($appName, $request, $rootFolder, $cspManager, $config, $userSession);
 		});
 
 		$context->registerService('RawShareApiController', function (ContainerInterface $container) {
