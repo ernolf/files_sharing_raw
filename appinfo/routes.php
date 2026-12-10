@@ -49,12 +49,8 @@ return [
 		// With root aliases active: these serve as redirect shims (307 → /raw/... or /rss/...).
 		// Without root aliases: the root-alias routes above are registered here automatically,
 		//   so these legacy entries are shadowed and behave identically — harmless duplication.
-		['name' => 'pubPage#legacyByToken', 'url' => '/{token}', 'verb' => 'GET',
-			'requirements' => ['token' => '[A-Za-z0-9-]+']
-		],
-		['name' => 'pubPage#legacyByTokenAndPath', 'url' => '/{token}/{path}', 'verb' => 'GET',
-			'requirements' => ['token' => '[A-Za-z0-9-]+', 'path' => '.+']
-		],
+		// The server takes the first route that fits, and the token shims would take "rss"
+		//   and "u" as a token, so the rss and private shims come before them.
 		['name' => 'pubPage#legacyRss', 'url' => '/rss', 'verb' => 'GET'],
 		['name' => 'pubPage#legacyRssPath', 'url' => '/rss/{path}', 'verb' => 'GET',
 			'requirements' => ['path' => '.*'],
@@ -62,6 +58,12 @@ return [
 		],
 		['name' => 'privatePage#legacyByPath', 'url' => '/u/{userId}/{path}', 'verb' => 'GET',
 			'requirements' => ['userId' => '[^/]+', 'path' => '.+']
+		],
+		['name' => 'pubPage#legacyByToken', 'url' => '/{token}', 'verb' => 'GET',
+			'requirements' => ['token' => '[A-Za-z0-9-]+']
+		],
+		['name' => 'pubPage#legacyByTokenAndPath', 'url' => '/{token}/{path}', 'verb' => 'GET',
+			'requirements' => ['token' => '[A-Za-z0-9-]+', 'path' => '.+']
 		],
 	]
 ];

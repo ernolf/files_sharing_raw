@@ -264,6 +264,10 @@ class PubPageController extends Controller {
 	public function legacyRss() {
 		if ($this->publicUrlBuilder->hasRootAliases()) {
 			$target = $this->publicUrlBuilder->rssPath('');
+			$qs = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_QUERY);
+			if (is_string($qs) && $qs !== '') {
+				$target .= '?' . $qs;
+			}
 			header('Location: ' . $target, true, 307);
 			exit;
 		}
@@ -276,6 +280,10 @@ class PubPageController extends Controller {
 	public function legacyRssPath($path = '') {
 		if ($this->publicUrlBuilder->hasRootAliases()) {
 			$target = $this->publicUrlBuilder->rssPath((string)$path);
+			$qs = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_QUERY);
+			if (is_string($qs) && $qs !== '') {
+				$target .= '?' . $qs;
+			}
 			header('Location: ' . $target, true, 307);
 			exit;
 		}
