@@ -53,8 +53,8 @@ trait RawResponse {
 
 	/**
 	 * Detect whether this raw request is the private URL form.
-	 * Matches: /raw/u/{userId}/... (root alias, canonical),
-	 *          /apps/files_sharing_raw/u/{userId}/...
+	 * Matches: /raw/u/{userId}/... (root alias, canonical); the legacy form
+	 * /apps/files_sharing_raw/u/{userId}/... only redirects to it.
 	 */
 	protected function isPrivateRawRequest(): bool {
 		$uri = $_SERVER['REQUEST_URI'] ?? '';
@@ -62,7 +62,7 @@ trait RawResponse {
 		if ($path === null || $path === false) {
 			$path = $uri;
 		}
-		return (bool)preg_match('#^(/raw|/apps/files_sharing_raw)/u/#', $path);
+		return str_starts_with($path, '/raw/u/');
 	}
 
 	/**

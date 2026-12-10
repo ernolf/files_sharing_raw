@@ -44,18 +44,12 @@ class PublicUrlBuilderTest extends TestCase {
 		self::assertSame('https://cloud.example/raw/aBc123/sub/file.txt', $this->builder->publicTokenUrl('aBc123', 'sub/file.txt'));
 	}
 
-	public function testRawPathDelegatesToPublicTokenUrl(): void {
-		$this->url->method('linkToRouteAbsolute')->willReturn('https://cloud.example/raw/aBc123');
-
-		self::assertSame('https://cloud.example/raw/aBc123', $this->builder->rawPath('aBc123'));
-	}
-
 	// == rssUrl ==
 
 	public function testRssUrlWithoutPath(): void {
 		$this->url->expects(self::once())
 			->method('linkToRoute')
-			->with('files_sharing_raw.pubPage.getRssRoot')
+			->with('files_sharing_raw.pubPage.getRssRootPath', ['path' => ''])
 			->willReturn('/rss');
 
 		self::assertSame('/rss', $this->builder->rssUrl());

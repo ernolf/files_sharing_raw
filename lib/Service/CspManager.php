@@ -81,7 +81,7 @@ class CspManager {
 		$requestPath = urldecode($uriPath);
 		$uriPath = $this->normalizeRawPath($requestPath);
 
-		// Detect private URL form: /raw/u/{userId}/... or /apps/files_sharing_raw/u/{userId}/...
+		// Detect private URL form: /raw/u/{userId}/..., normalized above
 		$isPrivate = false;
 		$privateUserId = null;
 		if (preg_match('#^/apps/files_sharing_raw/u/([^/]+)#', $uriPath, $mUser)) {
@@ -89,9 +89,9 @@ class CspManager {
 			$privateUserId = $mUser[1];
 		}
 
-		// 1) Token extraction: support both /apps/files_sharing_raw/s/{token} and /apps/files_sharing_raw/{token}
+		// 1) Token extraction: /apps/files_sharing_raw/{token}
 		$token = null;
-		if (!$isPrivate && preg_match('#^/apps/files_sharing_raw(?:/s)?/([^/]+)#', $uriPath, $m)) {
+		if (!$isPrivate && preg_match('#^/apps/files_sharing_raw/([^/]+)#', $uriPath, $m)) {
 			$token = $m[1];
 
 			// exact token match from config has highest priority
@@ -119,7 +119,7 @@ class CspManager {
 		if ($isPrivate && $privateUserId !== null) {
 			$afterTokenPath = preg_replace('#^/apps/files_sharing_raw/u/' . preg_quote($privateUserId, '#') . '#', '', $uriPath);
 		} elseif ($token !== null) {
-			$afterTokenPath = preg_replace('#^/apps/files_sharing_raw(?:/s)?/' . preg_quote($token, '#') . '#', '', $uriPath);
+			$afterTokenPath = preg_replace('#^/apps/files_sharing_raw/' . preg_quote($token, '#') . '#', '', $uriPath);
 		} else {
 			$afterTokenPath = preg_replace('#^/apps/files_sharing_raw#', '', $uriPath);
 		}

@@ -17,7 +17,7 @@ return [
 		// Admin settings (Sharing section)
 		['name' => 'adminSettings#setCspEditorGroup', 'url' => '/api/v1/admin/csp-editor-group', 'verb' => 'POST'],
 
-		// Root alias routes: /raw/{token} and /raw/{token}/{path}.
+		// Root alias routes: /raw/u/{userId}/{path}, /raw/{token} and /raw/{token}/{path}.
 		// Requests via the legacy URLs below are 307-redirected to these.
 		['name' => 'privatePage#getByPath', 'url' => '/u/{userId}/{path}', 'root' => '/raw',
 			'requirements' => [
@@ -26,8 +26,8 @@ return [
 			]
 		],
 
-		// Root namespace: /rss -> fixed token "rss"
-		['name' => 'pubPage#getRssRoot', 'url' => '/rss', 'root' => '', 'verb' => 'GET'],
+		// Root namespace: /rss and /rss/{path} -> fixed token "rss"; the default
+		// of {path} lets the route take /rss as well.
 		['name' => 'pubPage#getRssRootPath', 'url' => '/rss/{path}', 'root' => '', 'verb' => 'GET',
 			'requirements' => ['path' => '.*'],
 			'defaults' => ['path' => ''],
@@ -46,19 +46,18 @@ return [
 
 		// Legacy routes at /apps/files_sharing_raw/... (no root parameter): redirect shims
 		// (307 → /raw/... or /rss/...) that keep links in the long form working.
+		// The server takes the first route that fits, and the token shims would
+		// take "rss" as a token, so the rss shim comes first. /u/{userId}/{path}
+		// needs no shim of its own: the token shim sends it to /raw/u/{userId}/{path}.
+		['name' => 'pubPage#legacyRssPath', 'url' => '/rss/{path}', 'verb' => 'GET',
+			'requirements' => ['path' => '.*'],
+			'defaults' => ['path' => '']
+		],
 		['name' => 'pubPage#legacyByToken', 'url' => '/{token}', 'verb' => 'GET',
 			'requirements' => ['token' => '[A-Za-z0-9-]+']
 		],
 		['name' => 'pubPage#legacyByTokenAndPath', 'url' => '/{token}/{path}', 'verb' => 'GET',
 			'requirements' => ['token' => '[A-Za-z0-9-]+', 'path' => '.+']
-		],
-		['name' => 'pubPage#legacyRss', 'url' => '/rss', 'verb' => 'GET'],
-		['name' => 'pubPage#legacyRssPath', 'url' => '/rss/{path}', 'verb' => 'GET',
-			'requirements' => ['path' => '.*'],
-			'defaults' => ['path' => '']
-		],
-		['name' => 'privatePage#legacyByPath', 'url' => '/u/{userId}/{path}', 'verb' => 'GET',
-			'requirements' => ['userId' => '[^/]+', 'path' => '.+']
 		],
 	]
 ];
