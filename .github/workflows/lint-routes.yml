@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 [ernolf] Raphael Gradenwitz <raphael.gradenwitz@googlemail.com>
 # SPDX-License-Identifier: MIT
 #
-# Routes gate: a route that leads nowhere, a route declared twice, or a URL of
-# the frontend that no route matches.
+# Routes gate: a route that leads nowhere, a route declared twice, a route no
+# request reaches, or a URL of the frontend that no route matches.
 # https://github.com/ernolf/ncmake
 #
 # The job runs make php-audit of ncmake, the same target a maintainer runs
@@ -14,12 +14,15 @@
 # the runner's temp directory, so the repository needs none of its own. Only
 # the step that fetches the ncmake modules sees a token.
 #
-# A route-target-missing, route-duplicate or frontend-url-without-route
-# finding fails the job, with each place in the job summary: each is a request
-# that ends in an error or never arrives. A route outside OCS that nothing in
-# the app calls, route-unreferenced, fails it too once the repository variable
+# A route-target-missing, route-duplicate, route-shadowed or
+# frontend-url-without-route finding fails the job, with each place in the job
+# summary: each is a request that ends in an error, ends in another route than
+# the app means, or never arrives. A route outside OCS that nothing in the app
+# calls, route-unreferenced, fails it too once the repository variable
 # LINT_ROUTES_UNREFERENCED is true; a caller outside the app is invisible to
-# the analyser, so it is off by default. A repository without appinfo/info.xml
+# the analyser, so it is off by default. A link, a GET route with
+# NoCSRFRequired, is no route-unreferenced finding: a link or a bookmark opens
+# it from outside the app. A repository without appinfo/info.xml
 # passes, so the workflow can be installed anywhere without becoming a
 # permanent red cross.
 
@@ -95,13 +98,13 @@ jobs:
             echo "::error::make php-audit could not be carried out."
             exit 1
           fi
-          select='[.findings[] | select(.id == "route-target-missing" or .id == "route-duplicate" or .id == "frontend-url-without-route"'"$extra"')]'
+          select='[.findings[] | select(.id == "route-target-missing" or .id == "route-duplicate" or .id == "route-shadowed" or .id == "frontend-url-without-route"'"$extra"')]'
           count="$(jq "$select | length" "$json")"
           {
             echo '## lint-routes'
             echo
             if test "$count" = 0; then
-              echo 'No route that leads nowhere, no route declared twice and no URL without a route.'
+              echo 'No route that leads nowhere, no route declared twice, no route that no request reaches and no URL without a route.'
             else
               echo '```text'
               jq -r "$select"' | .[] | .lines[]' "$json"
