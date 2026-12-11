@@ -115,8 +115,8 @@
     "source": "nextcloud"
   },
   "phpunit-oci.yml": {
-    "hash": "77aeb2f9f0427f4c2a1c17104b03fe1e90e3a66b96d2dd3a0638d790d5237c75",
-    "sha": "c9e1b8ca5b922891c0ae0b460fe28975900850e5",
+    "hash": "c13e1d5d8a06c04a98a22a495942c0a42c6052b0dec41176ad0d8a222e524928",
+    "sha": "1babdfc2784cb66a725fa47b9fe5415bee266403",
     "source": "nextcloud"
   },
   "phpunit-pgsql.yml": {
@@ -140,8 +140,8 @@
     "source": "ncmake"
   },
   "reuse.yml": {
-    "hash": "277bfa7fa3226c846b69c3bd1761d7c329be844bd8d39c0504fc817bb55da131",
-    "sha": "b3248a5f6e6f881a06686f8c7f5e4ffe722b12ab",
+    "hash": "25d154aa8fa0f8834f8daad2e15ada247096e2d117d89e866df5d32eab490cbd",
+    "sha": "1860c3ce87f07cecf8c995df92f5eab7ef551ca9",
     "source": "nextcloud"
   },
   "workflow-updater.yml": {
