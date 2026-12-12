@@ -95,8 +95,8 @@
     "source": "nextcloud"
   },
   "lint-php-syntax.yml": {
-    "hash": "a85780999aee24523f9e1ec3147d9e00776cbd4e8e6f949cde2464cb96d54915",
-    "sha": "d85d9b08178fbe3c74349729e62cea84a5199011",
+    "hash": "9824bf7df36ca0222591f4262078654a7c14604977ad6d45371357b05a1de43f",
+    "sha": "08bfb8374f4afd9f2ab4d1ec92a074eb9c82b783",
     "source": "ncmake"
   },
   "lint-php.yml": {
