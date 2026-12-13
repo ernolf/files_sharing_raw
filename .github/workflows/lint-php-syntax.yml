@@ -15,7 +15,8 @@
 # The job runs make lint-php-syntax of the ncmake lint module, the same target a
 # maintainer runs locally, so both give the same result: the files it collects,
 # the PHP versions and the PHP image of each version live in that module only.
-# Tracked vendor/ and node_modules/ trees and a path with {{, the template of a
+# Tracked vendor/ and node_modules/ trees, a stubs/ directory, whose psalm or
+# phpstan declarations need not compile, and a path with {{, the template of a
 # generator, are not checked. The ncmake bootstrap is fetched into the runner's
 # temp directory, so the repository needs none of its own. Only the step that
 # fetches the ncmake modules sees a token.
