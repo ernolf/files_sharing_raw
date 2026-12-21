@@ -140,8 +140,8 @@
     "source": "nextcloud"
   },
   "npm-build.yml": {
-    "hash": "b50acd4293dc3cebb1950fb12bd5ecb413d7575f571d8058a06dcf2878f7c241",
-    "sha": "947093b29323a1057a8432377fed9341a0426fad",
+    "hash": "5187688fbab3d49311a474752429bfbfca23adcb4a1ba914e735ded50c527fb2",
+    "sha": "c1fe4e9ce738f49cf1f14925ae8d04157d3aba62",
     "source": "nextcloud"
   },
   "phpunit-mariadb.yml": {
