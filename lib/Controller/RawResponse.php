@@ -155,9 +155,6 @@ trait RawResponse {
 	 * This prevents accidental offload of arbitrary server paths.
 	 */
 	protected function isWithinDataDirectory(string $localPath): bool {
-		if (!isset($this->config) || !($this->config instanceof IConfig)) {
-			return false;
-		}
 		$dataDir = (string)$this->config->getSystemValue('datadirectory', '');
 		if ($dataDir === '') {
 			return false;
@@ -184,11 +181,6 @@ trait RawResponse {
 	 */
 	protected function offloadBackend(?int $size, ?string &$reason): ?string {
 		$reason = 'unknown';
-
-		if (!isset($this->config) || !($this->config instanceof IConfig)) {
-			$reason = 'no_config';
-			return null;
-		}
 
 		$backend = strtolower((string)$this->config->getSystemValue('raw_sendfile_backend', 'off'));
 		if ($backend === '' || $backend === 'off') {
@@ -441,13 +433,6 @@ trait RawResponse {
 					$matchedIMS = true;
 				}
 			}
-		}
-
-		// Expect the controller to provide a CspManager instance.
-		// If not present, throw a RuntimeException so the problem is visible and fixed in tests.
-		if (!isset($this->cspManager) || !($this->cspManager instanceof CspManager)) {
-			// throw explicit exception — do not silently fall back
-			throw new \RuntimeException('CspManager missing: controllers must create and assign $this->cspManager using IConfig.');
 		}
 
 		// Use the provided manager
