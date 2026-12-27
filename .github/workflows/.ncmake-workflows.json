@@ -90,9 +90,10 @@
     "source": "ncmake"
   },
   "lint-php-cs.yml": {
-    "hash": "35cd1f09f1694dda8dd659c66f90ec579902646364251fe19358293d35de7068",
+    "hash": "61358b3bd2b666531f61817823accc8bd5298a1d3292ec8f2b42683ba7ecb82e",
     "sha": "57a065487403e1e2aa4f6df45f2ec4a70a2ba559",
-    "source": "nextcloud"
+    "source": "nextcloud",
+    "version-matrix": "3b63990b13a6aeb4d27209db4a7eeb1a1eb44ba2"
   },
   "lint-php-syntax.yml": {
     "hash": "e7c81202d903aad9786e83765273e5ba1e6b8ac826cf01ab38871b8c6f418605",
@@ -100,9 +101,10 @@
     "source": "ncmake"
   },
   "lint-php.yml": {
-    "hash": "5ae926386d9f224fe55e83c30fc68b941b5598cc80266be65bd5a144ebe49e53",
+    "hash": "10c48f086903121e05104c993359a8756a9140a17b2ffaeab5d74c80bcc5202f",
     "sha": "07699da742f790df111d1ef6c0fe746d64c81774",
-    "source": "nextcloud"
+    "source": "nextcloud",
+    "version-matrix": "3b63990b13a6aeb4d27209db4a7eeb1a1eb44ba2"
   },
   "lint-routes.yml": {
     "hash": "0a3d1ca56cf57fd3187d29dac814793308cd4b68c8e00490a79a342ce73cee10",
@@ -145,29 +147,34 @@
     "source": "nextcloud"
   },
   "phpunit-mariadb.yml": {
-    "hash": "885a2b03cb7722874772281fbbda496168b0384ce4c50116c3eeda4f69fb2338",
+    "hash": "5ca79077778dd254eb8d517405656ca114cc2534fa67e2124000bfbf4d6f1bd4",
     "sha": "85fdbfdd62dc3f5547a98ba70fd10262683d4d2b",
-    "source": "nextcloud"
+    "source": "nextcloud",
+    "version-matrix": "3b63990b13a6aeb4d27209db4a7eeb1a1eb44ba2"
   },
   "phpunit-mysql.yml": {
-    "hash": "31ac816adf574e275f486d2fb17a4f4419c67ee9bc6db801621de1ae6ffdd11b",
+    "hash": "9ddd20402a4dcebe9db94a6196ffa11a084251a805d762ca7b34207ecaa1349f",
     "sha": "296713edd19f802667f57d89b64d3e59dcf876a5",
-    "source": "nextcloud"
+    "source": "nextcloud",
+    "version-matrix": "3b63990b13a6aeb4d27209db4a7eeb1a1eb44ba2"
   },
   "phpunit-oci.yml": {
-    "hash": "6d14e49fbc30a79f3ad63ca7314c3f55dedbbf39fc2e6f6ab1dfce72242df98b",
+    "hash": "a4f9cf26b37a715df784b4ffa03267d9b33d915de02ff5f2d9914f7830917ca0",
     "sha": "446c3cbefdd1cb6c9d2402675559b8139c43d83b",
-    "source": "nextcloud"
+    "source": "nextcloud",
+    "version-matrix": "3b63990b13a6aeb4d27209db4a7eeb1a1eb44ba2"
   },
   "phpunit-pgsql.yml": {
-    "hash": "61ab2446b74e01cd814ab7cbf87f4e16e02bce78aaa3eafa6d7fbb500ceeba45",
+    "hash": "14dd4d27d50f5238acbc3f6666c22283dcbeb5d140edcef93209d19d0a254d15",
     "sha": "a9d2d44ee4f12aa5a1cfc6513d3629f71aa52e46",
-    "source": "nextcloud"
+    "source": "nextcloud",
+    "version-matrix": "3b63990b13a6aeb4d27209db4a7eeb1a1eb44ba2"
   },
   "phpunit-sqlite.yml": {
-    "hash": "59032f6c8c00cdf81233a2c4b36b9e6b44ec3f33fa2ba7b2137b27d0fdcae7cc",
+    "hash": "84b3049d52b5a88d05e1c2cc55e54a65dd7cf98be4540a3885a6de9ba167cb22",
     "sha": "c8671e3763b105ac84d7cd6753d86d30199cb43f",
-    "source": "nextcloud"
+    "source": "nextcloud",
+    "version-matrix": "3b63990b13a6aeb4d27209db4a7eeb1a1eb44ba2"
   },
   "profile.yml": {
     "hash": "2a3da5580e3c1c7e08b2ec51323848667275d2e2521220857b6825fa6071d7de",
@@ -175,9 +182,10 @@
     "source": "ncmake"
   },
   "psalm.yml": {
-    "hash": "cd2b06bb31f5e9a6c82791fe3459ee924d2ce5a6a752371649cae4faea07359d",
+    "hash": "bb74205368f9b9badfd8c7c66cd6dd1fe19ac9663b864fe4e0e21efa8e6939f3",
     "sha": "efd34590e2f238b22c7ef590a3bd7acc7a44b373",
-    "source": "nextcloud"
+    "source": "nextcloud",
+    "version-matrix": "3b63990b13a6aeb4d27209db4a7eeb1a1eb44ba2"
   },
   "release.yml": {
     "hash": "3636ff47ae4ea610698337656c68d7695fcc7dbd3a8893c7bbc22f6f99d0fb6c",
