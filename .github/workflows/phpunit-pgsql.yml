@@ -56,7 +56,7 @@ jobs:
       - name: Get version matrix
         if: steps.changes.outputs.src != 'false'
         id: versions
-        uses: nextcloud-libraries/nextcloud-version-matrix@d96fc6d3fd6cb9fc67f92d72aed808e802a5e65b # v1.3.6
+        uses: ernolf/ncmake-workflows/version-matrix@3b63990b13a6aeb4d27209db4a7eeb1a1eb44ba2 # main
 
   phpunit-pgsql:
     runs-on: ${{ fromJSON(vars.RUNS_ON_UBUNTU_LATEST || '"ubuntu-latest"') }}
