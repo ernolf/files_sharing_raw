@@ -97,8 +97,8 @@
     "source": "ncmake"
   },
   "node-test.yml": {
-    "hash": "ff482b7c8e41727df48866cab4ca4cef62ce0e704536ebf48c6590332cefc5f1",
-    "sha": "d472bc788295763b7e1be5c3cd6b3073e2dc9b0d",
+    "hash": "59226648b11a852a5b9bca4bc2d990823ad8fac55e9c8f777cf72b57f44addba",
+    "sha": "60a8ad0b424e1ced5731da83545de2493fa1fdd2",
     "source": "nextcloud"
   },
   "npm-build.yml": {
